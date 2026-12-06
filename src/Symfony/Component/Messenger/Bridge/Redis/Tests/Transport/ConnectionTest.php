@@ -65,6 +65,14 @@ class ConnectionTest extends TestCase
         }
     }
 
+    public function testFromDsnWithHostQueryParameterWithoutHostNames()
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('Invalid Redis DSN: query parameter "host" must list hosts as keys, like "host[hostname:port]".');
+
+        Connection::fromDsn('redis:?host[]=redis1&sentinel=mymaster&lazy=1', [], $this->createStub(\Redis::class));
+    }
+
     public function testFromDsnWithInvalidOptions()
     {
         $this->expectException(\InvalidArgumentException::class);
@@ -199,6 +207,31 @@ class ConnectionTest extends TestCase
             Connection::fromDsn('redis://localhost/', ['stream' => 'queue', 'group' => 'group1', 'consumer' => 'consumer1', 'auto_setup' => false, 'serializer' => 2], $this->createRedisMock()),
             Connection::fromDsn('redis://localhost/queue/group1/consumer1?serializer=2&auto_setup=0', [], $this->createRedisMock())
         );
+    }
+
+    #[DataProvider('provideSerializerOption')]
+    public function testTheSerializerOfTheExtensionIsNoneByDefault(string $dsn, array $options, int $serializer)
+    {
+        $redis = $this->createRedisMock();
+        $redis->expects($this->once())->method('setOption')->with(\Redis::OPT_SERIALIZER, $serializer);
+
+        Connection::fromDsn($dsn, $options, $redis);
+    }
+
+    #[DataProvider('provideSerializerOption')]
+    public function testTheSerializerOfTheClusterExtensionIsNoneByDefault(string $dsn, array $options, int $serializer)
+    {
+        $redis = $this->createMock(\RedisCluster::class);
+        $redis->expects($this->once())->method('setOption')->with(\Redis::OPT_SERIALIZER, $serializer);
+
+        Connection::fromDsn($dsn, $options, $redis);
+    }
+
+    public static function provideSerializerOption(): iterable
+    {
+        yield 'default' => ['redis://localhost/queue', [], \Redis::SERIALIZER_NONE];
+        yield 'PHP in the DSN' => ['redis://localhost/queue?serializer=1', [], \Redis::SERIALIZER_PHP];
+        yield 'PHP in the options' => ['redis://localhost/queue', ['serializer' => \Redis::SERIALIZER_PHP], \Redis::SERIALIZER_PHP];
     }
 
     public function testFromDsnWithRedissScheme()

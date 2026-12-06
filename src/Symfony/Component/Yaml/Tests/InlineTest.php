@@ -889,6 +889,26 @@ class InlineTest extends TestCase
         ];
     }
 
+    #[DataProvider('getBinaryDataThatLooksLikeOtherScalars')]
+    public function testParseBinaryDataThatLooksLikeOtherScalars(string $data, mixed $expected)
+    {
+        $this->assertSame($expected, Inline::parse($data));
+    }
+
+    public static function getBinaryDataThatLooksLikeOtherScalars(): iterable
+    {
+        yield 'boolean' => ['!!binary true', base64_decode('true')];
+        yield 'null' => ['!!binary NULL', base64_decode('NULL')];
+        yield 'hexadecimal' => ['!!binary 0x10', base64_decode('0x10')];
+        yield 'octal' => ['!!binary 0o12', base64_decode('0o12')];
+        yield 'exponent' => ['!!binary 1e10', base64_decode('1e10')];
+        yield 'containing spaces' => ['!!binary tr ue', base64_decode('true')];
+        yield 'quoted' => ['!!binary "null"', base64_decode('null')];
+        yield 'in a sequence' => ['[!!binary true, !!binary null]', [base64_decode('true'), base64_decode('null')]];
+        yield 'in a mapping' => ['{ a: !!binary 0x10 }', ['a' => base64_decode('0x10')]];
+        yield 'as a mapping key' => ['{ !!binary true: a }', [base64_decode('true') => 'a']];
+    }
+
     #[DataProvider('getInvalidBinaryData')]
     public function testParseInvalidBinaryData($data, $expectedMessage)
     {
@@ -905,7 +925,8 @@ class InlineTest extends TestCase
             'invalid characters' => ['!!binary "SGVsbG8#d29ybGQ="', '/The base64 encoded data \(.*\) contains invalid characters/'],
             'too many equals characters' => ['!!binary "SGVsbG8gd29yb==="', '/The base64 encoded data \(.*\) contains invalid characters/'],
             'misplaced equals character' => ['!!binary "SGVsbG8gd29ybG=Q"', '/The base64 encoded data \(.*\) contains invalid characters/'],
-            'unparsable scalar value' => ['!!binary !php/object a', '/The base64 encoded data \(\) contains invalid characters/'],
+            'unparsable scalar value' => ['!!binary !php/object a', '/The base64 encoded data \(!php\/objecta\) contains invalid characters/'],
+            'not a number' => ['!!binary .nan', '/The base64 encoded data \(\.nan\) contains invalid characters/'],
         ];
     }
 
@@ -1051,6 +1072,23 @@ class InlineTest extends TestCase
         $this->expectExceptionMessage('Implicit casting of incompatible mapping keys to strings is not supported. Quote your evaluable mapping keys instead');
 
         Inline::parse('{!!str : foo}');
+    }
+
+    public function testBinaryMappingKey()
+    {
+        $value = ["a\x01b" => 'foo', "\xff" => ['bar' => "\xfe"]];
+
+        $this->assertSame($value, Inline::parse('{ !!binary YQFi: foo, !!binary /w==: { bar: !!binary /g== } }'));
+        $this->assertSame($value, Inline::parse(Inline::dump($value)));
+        $this->assertSame(['<<' => ['k' => 'v']], Inline::parse('{ !!binary PDw=: { k: v } }'));
+    }
+
+    public function testParseBinaryKeyStartingWithNulByteWithMapObjectsThrowsParseException()
+    {
+        $this->expectException(ParseException::class);
+        $this->expectExceptionMessage('Mapping keys starting with a NUL byte are not supported with the "Yaml::PARSE_OBJECT_FOR_MAP" flag');
+
+        Inline::parse('{ !!binary AGE=: 1 }', Yaml::PARSE_OBJECT_FOR_MAP);
     }
 
     public function testTagWithoutValueInSequence()
@@ -1499,6 +1537,15 @@ class InlineTest extends TestCase
         $this->assertSame(['<<' => 'foo', 'bar' => 2], Inline::parse("{ '<<': foo, bar: 2 }"));
         $this->assertSame(['<<' => ['k' => 'v']], Inline::parse('{ "<<": { k: v } }'));
         $this->assertSame(['<<' => ['foo']], Inline::parse("{ '<<': [foo] }"));
+    }
+
+    public function testParseQuotedPhpConstAndEnumKeysAsRegularKeys()
+    {
+        $value = ['!php/const' => 'PHP_EOL', '!php/enum' => ['bar' => 'baz']];
+
+        $this->assertSame($value, Inline::parse("{ '!php/const': PHP_EOL, \"!php/enum\": { bar: baz } }"));
+        $this->assertSame($value, Inline::parse("{ '!php/const': PHP_EOL, \"!php/enum\": { bar: baz } }", Yaml::PARSE_CONSTANT));
+        $this->assertSame($value, Inline::parse(Inline::dump($value), Yaml::PARSE_CONSTANT));
     }
 
     public function testParseMergeKeyWithScalarValueThrowsParseException()

@@ -603,13 +603,14 @@ class HttpClientBundle extends AbstractBundle
                         ->beforeNormalization()
                             ->ifArray()
                             ->then(static function ($v) {
+                                $isList = array_is_list($v);
                                 $list = [];
                                 foreach ($v as $key => $val) {
                                     if (is_numeric($val)) {
                                         $list[] = ['code' => $val];
                                     } elseif (\is_array($val)) {
                                         if (isset($val['code']) || isset($val['methods'])) {
-                                            $list[] = $val;
+                                            $list[] = $isList ? $val : $val + ['code' => $key];
                                         } else {
                                             $list[] = ['code' => $key, 'methods' => $val];
                                         }
@@ -623,6 +624,9 @@ class HttpClientBundle extends AbstractBundle
                         ->end()
                         ->useAttributeAsKey('code')
                         ->arrayPrototype()
+                            // Internal hints for JSON-schema generation; they do not change processing.
+                            ->attribute('_json_schema_accepted_types', ['bool'])
+                            ->attribute('_json_schema_wraps_arrays_into', 'methods')
                             ->children()
                                 ->integerNode('code')->end()
                                 ->arrayNode('methods', 'method')

@@ -18,6 +18,7 @@ use Symfony\Component\DependencyInjection\Argument\RewindableGenerator;
 use Symfony\Component\DependencyInjection\Argument\ServiceClosureArgument;
 use Symfony\Component\DependencyInjection\Attribute\Autowire;
 use Symfony\Component\DependencyInjection\Attribute\AutowireCallable;
+use Symfony\Component\DependencyInjection\Attribute\AutowireInline;
 use Symfony\Component\DependencyInjection\Attribute\AutowireIterator;
 use Symfony\Component\DependencyInjection\Attribute\AutowireLocator;
 use Symfony\Component\DependencyInjection\Attribute\Target;
@@ -528,6 +529,7 @@ class RegisterControllerArgumentLocatorsPassTest extends TestCase
         $resolver = $container->register('argument_resolver.service', 'stdClass')->addArgument([]);
 
         $container->register('some.id', \stdClass::class)->setPublic(true);
+        $container->register('some.callable', CallableService::class);
         $container->setParameter('some.parameter', 'foo');
 
         $container->register('foo', WithAutowireAttribute::class)
@@ -554,8 +556,31 @@ class RegisterControllerArgumentLocatorsPassTest extends TestCase
         $this->assertSame('foo', $locator->get('customAutowire'));
         $this->assertInstanceOf(FooInterface::class, $autowireCallable = $locator->get('autowireCallable'));
         $this->assertInstanceOf(LazyClosure::class, $autowireCallable);
-        $this->assertInstanceOf(\stdClass::class, $autowireCallable->service);
+        $this->assertInstanceOf(CallableService::class, $autowireCallable->service);
         $this->assertFalse($locator->has('service2'));
+    }
+
+    public function testAutowireInlineAttribute()
+    {
+        $container = new ContainerBuilder();
+        $resolver = $container->register('argument_resolver.service', 'stdClass')->addArgument([]);
+
+        $container->register('some.id', \stdClass::class);
+
+        $container->register('foo', WithAutowireInlineAttribute::class)
+            ->addTag('controller.service_arguments');
+
+        (new RegisterControllerArgumentLocatorsPass())->process($container);
+
+        $locatorId = (string) $resolver->getArgument(0);
+        $container->getDefinition($locatorId)->setPublic(true);
+
+        $container->compile();
+
+        $locator = $container->get($locatorId)->get('foo::fooAction');
+
+        $this->assertInstanceOf(AutowireInlineService::class, $inline = $locator->get('inline'));
+        $this->assertInstanceOf(\stdClass::class, $inline->service);
     }
 
     public function testAutowireAttributeInvalidReference()
@@ -986,6 +1011,13 @@ interface FooInterface
     public function foo();
 }
 
+class CallableService
+{
+    public function bar()
+    {
+    }
+}
+
 class WithAutowireAttribute
 {
     public function fooAction(
@@ -1007,8 +1039,25 @@ class WithAutowireAttribute
         string $escapedRawValue,
         #[CustomAutowire('some.parameter')]
         string $customAutowire,
-        #[AutowireCallable(service: 'some.id', method: 'bar')]
+        #[AutowireCallable(service: 'some.callable', method: 'bar')]
         FooInterface $autowireCallable,
+    ) {
+    }
+}
+
+class WithAutowireInlineAttribute
+{
+    public function fooAction(
+        #[AutowireInline(AutowireInlineService::class, ['@some.id'])]
+        AutowireInlineService $inline,
+    ) {
+    }
+}
+
+class AutowireInlineService
+{
+    public function __construct(
+        public \stdClass $service,
     ) {
     }
 }

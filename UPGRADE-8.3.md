@@ -28,6 +28,25 @@ Cache
 
    Since the table only contains cached data, you can also drop it: the adapter creates it again on the next save.
    Tables on MySQL, Oracle and SQLite can be kept as they are, since their columns can store timestamps until 2106 at least.
+ * Deprecate nesting `DeflateMarshaller` decorators. Use a single decorator and clear the affected cache pool.
+
+DoctrineBridge
+--------------
+
+ * Deprecate the `getName()` methods of `UuidType`, `UlidType`, `DatePointType`, `DayPointType` and `TimePointType`,
+   use their `NAME` constants instead
+
+   *Before*
+   ```php
+   use Symfony\Bridge\Doctrine\Types\UuidType;
+
+   $name = (new UuidType())->getName();
+   ```
+
+   *After*
+   ```php
+   $name = UuidType::NAME;
+   ```
 
 ErrorHandler
 ------------
@@ -150,6 +169,14 @@ Lock
    ```
 
    Tables on MySQL, Oracle and SQLite can be kept as they are, since their column can store timestamps until 2106 at least.
+
+Process
+-------
+
+ * A process that has no input now gets the null device as standard input, instead of a pipe that is closed right away.
+   Commands that check whether their standard input is a pipe can behave differently.
+   Commands that wait for data on their standard input with epoll can hang, for example Python scripts that use `loop.connect_read_pipe()` from `asyncio`.
+   Call `setInput('')` to keep the pipe
 
 Validator
 ---------

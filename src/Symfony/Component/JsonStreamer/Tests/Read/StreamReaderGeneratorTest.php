@@ -41,7 +41,10 @@ use Symfony\Component\JsonStreamer\Tests\Fixtures\Model\DummyWithSyntheticProper
 use Symfony\Component\JsonStreamer\Tests\Fixtures\Model\DummyWithUnionProperties;
 use Symfony\Component\JsonStreamer\Tests\Fixtures\Model\DummyWithValueObjects;
 use Symfony\Component\JsonStreamer\Tests\Fixtures\Model\DummyWithValueTransformerAttributes;
+use Symfony\Component\JsonStreamer\Tests\Fixtures\Model\SelfReferencingDummy;
+use Symfony\Component\JsonStreamer\Tests\Fixtures\Model\SelfReferencingDummyIterable;
 use Symfony\Component\JsonStreamer\Tests\Fixtures\Model\SelfReferencingDummyList;
+use Symfony\Component\JsonStreamer\Tests\Fixtures\Model\SelfReferencingDummyWithUnion;
 use Symfony\Component\JsonStreamer\Tests\Fixtures\Transformer\DivideStringAndCastToIntValueTransformer;
 use Symfony\Component\JsonStreamer\Tests\Fixtures\Transformer\StringToBooleanValueTransformer;
 use Symfony\Component\JsonStreamer\Tests\Fixtures\Transformer\UnsupportedStreamValueTypeObjectTransformer;
@@ -118,6 +121,7 @@ class StreamReaderGeneratorTest extends TestCase
     public static function generatedStreamReaderDataProvider(): iterable
     {
         yield ['scalar', Type::int()];
+        yield ['float', Type::float()];
         yield ['mixed', Type::mixed()];
         yield ['null', Type::null()];
         yield ['backed_enum', Type::enum(DummyBackedEnum::class)];
@@ -127,6 +131,7 @@ class StreamReaderGeneratorTest extends TestCase
         yield ['object_list', Type::list(Type::object(ClassicDummy::class))];
         yield ['nullable_object_list', Type::nullable(Type::list(Type::object(ClassicDummy::class)))];
         yield ['union_list', Type::list(Type::union(Type::object(ClassicDummy::class), Type::list(Type::int()), Type::null()))];
+        yield ['float_list', Type::list(Type::float())];
 
         yield ['array_shape', Type::arrayShape(['id' => Type::int(), 'name' => Type::string()])];
 
@@ -143,7 +148,10 @@ class StreamReaderGeneratorTest extends TestCase
         yield ['object_with_nullable_repeated_dummies', Type::object(DummyWithNullableRepeatedDummies::class)];
         yield ['object_with_dummies_and_dummy', Type::object(DummyWithDummiesAndDummy::class)];
         yield ['object_with_dummy_and_dummies', Type::object(DummyWithDummyAndDummies::class)];
+        yield ['self_referencing_object', Type::object(SelfReferencingDummy::class)];
+        yield ['self_referencing_object_iterable', Type::object(SelfReferencingDummyIterable::class)];
         yield ['self_referencing_object_list', Type::object(SelfReferencingDummyList::class)];
+        yield ['self_referencing_object_with_union', Type::object(SelfReferencingDummyWithUnion::class)];
         yield ['object_with_nullable_properties', Type::object(DummyWithNullableProperties::class)];
         yield ['object_with_value_transformer', Type::object(DummyWithValueTransformerAttributes::class)];
         yield ['object_with_value_object', Type::object(DummyWithDateTimes::class)];
@@ -152,6 +160,8 @@ class StreamReaderGeneratorTest extends TestCase
 
         yield ['union', Type::union(Type::int(), Type::list(Type::enum(DummyBackedEnum::class)), Type::object(DummyWithNameAttributes::class))];
         yield ['object_with_union', Type::object(DummyWithUnionProperties::class)];
+        yield ['union_with_float', Type::union(Type::float(), Type::object(ClassicDummy::class))];
+        yield ['union_with_backed_enum_and_float', Type::union(Type::enum(DummyBackedEnum::class), Type::float())];
     }
 
     public function testDoNotSupportIntersectionType()
@@ -380,6 +390,7 @@ class StreamReaderGeneratorTest extends TestCase
         yield 'dot' => ['json.stream'];
         yield 'null byte' => ["json\0evil"];
         yield 'newline' => ["json\nld"];
+        yield 'trailing newline' => ["jsonld\n"];
         yield 'non-ascii' => ['jsonld✓'];
         yield 'array' => [['a']];
         yield 'true' => [true];

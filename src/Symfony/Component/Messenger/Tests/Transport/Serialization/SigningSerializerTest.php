@@ -896,6 +896,20 @@ class SigningSerializerTest extends TestCase
         $serializer->decode($serializer->encode(new Envelope(new DummyMessage('hello'), [new ReceivedStamp('async')])));
     }
 
+    #[Group('legacy')]
+    #[IgnoreDeprecations]
+    public function testDecodeRejectsUnsignedIncompleteObjectNamedAfterASignedType()
+    {
+        $serializer = $this->createSerializer([DummyMessage::class]);
+        // serialize() writes this object back as a DummyMessage
+        $message = 'O:22:"__PHP_Incomplete_Class":1:{s:27:"__PHP_Incomplete_Class_Name";'.serialize(DummyMessage::class).'}';
+        $body = str_replace('O:8:"stdClass":0:{}', $message, serialize(new Envelope(new \stdClass())));
+
+        $envelope = $serializer->decode(['body' => addslashes($body), 'headers' => []]);
+        $this->assertInstanceOf(MessageDecodingFailedException::class, $envelope->getMessage());
+        $this->assertSame('Could not decode Envelope: The message cannot be an instance of "__PHP_Incomplete_Class".', $envelope->getMessage()->getMessage());
+    }
+
     public function testExceptionThrownByTheInnerSerializerOfAnUnverifiedMessageIsThrownAsADecodingFailure()
     {
         $exception = new \RuntimeException('Cannot fetch the key.', 123);
@@ -1497,6 +1511,43 @@ class SigningSerializerTest extends TestCase
         new SigningSerializer(new PhpSerializer(), []);
     }
 
+    #[DataProvider('provideEmptyKeys')]
+    public function testConstructorRejectsEmptyKeys(string|array $signingKey)
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('A non-empty signing key is required.');
+
+        new SigningSerializer(new PhpSerializer(), $signingKey);
+    }
+
+    public static function provideEmptyKeys(): iterable
+    {
+        yield 'empty string' => [''];
+        yield 'empty string in a list' => [['secret-key', '']];
+    }
+
+    public function testEncodeRejectsAnEmptyLazyKey()
+    {
+        $serializer = new SigningSerializer(new PhpSerializer(), self::createEmptyLazyKey());
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('A non-empty signing key is required.');
+
+        $serializer->encode(new Envelope(new DummyMessage('hello')));
+    }
+
+    public function testDecodeRejectsAMessageSignedWithAnEmptyLazyKey()
+    {
+        $encoded = (new PhpSerializer())->encode(new Envelope(new DummyMessage('forged')));
+        $encoded['headers'] = ['Body-Sign' => 'v2:'.hash_hmac('sha256', serialize([$encoded['body'], []]), hash_hmac('sha256', 'v2:', ''))];
+        $serializer = new SigningSerializer(new PhpSerializer(), ['secret-key', self::createEmptyLazyKey()]);
+
+        $this->expectException(MessageDecodingFailedException::class);
+        $this->expectExceptionMessage('A non-empty signing key is required.');
+
+        $serializer->decode($encoded);
+    }
+
     public function testConstructorTakesTheAlgorithmAsThirdArgument()
     {
         $serializer = new SigningSerializer(new Serializer(), 'secret-key', 'sha512');
@@ -1677,5 +1728,15 @@ class SigningSerializerTest extends TestCase
         $encoded['headers']['Sign-Algo'] = 'sha256';
 
         return $encoded;
+    }
+
+    private static function createEmptyLazyKey(): \Stringable
+    {
+        return new class implements \Stringable {
+            public function __toString(): string
+            {
+                return '';
+            }
+        };
     }
 }

@@ -64,6 +64,17 @@ class TranslatorTest extends TestCase
         $translator->cssToXPath('e::first-line');
     }
 
+    #[DataProvider('getOfTypeWithoutTypeTestData')]
+    public function testOfTypeWithoutType(string $css, string $message)
+    {
+        $translator = new Translator();
+
+        $this->expectException(ExpressionErrorException::class);
+        $this->expectExceptionMessage($message);
+
+        $translator->cssToXPath($css);
+    }
+
     public function testGetExtensionNotExistsExtension()
     {
         $translator = new Translator();
@@ -356,7 +367,8 @@ class TranslatorTest extends TestCase
             ['div:has(+ .foo)', "div[following-sibling::*[1]/self::*[@class and contains(concat(' ', normalize-space(@class), ' '), ' foo ')][1]]"],
             ['div:has(+ p)', 'div[following-sibling::*[1]/self::p[1]]'],
             ['div:has(+ p ~ .foo)', "div[following-sibling::*[1]/self::p/following-sibling::*[@class and contains(concat(' ', normalize-space(@class), ' '), ' foo ')][1]]"],
-            ['div:has(+ p:last-child)', "div[following-sibling::*[((name() = 'p') and (position() = last())) and (position() = 1)][1]]"],
+            ['div:has(+ p:last-child)', "div[following-sibling::*[1]/self::*[(name() = 'p') and (not(following-sibling::*[1]))][1]]"],
+            ['div:has(~ p:nth-child(2))', "div[following-sibling::*[(name() = 'p') and ((count(preceding-sibling::*) + 1) = 2)][1]]"],
             ['div:has(.foo)', "div[descendant-or-self::*/*[@class and contains(concat(' ', normalize-space(@class), ' '), ' foo ')][1]]"],
             ['div:has(#bar)', "div[descendant-or-self::*/*[@id = 'bar'][1]]"],
             ['div:has([data-x])', 'div[descendant-or-self::*/*[@data-x][1]]'],
@@ -370,6 +382,17 @@ class TranslatorTest extends TestCase
             ['div:has(b):first-child', "*/*[((descendant-or-self::*/b[1]) and (name() = 'div')) and (position() = 1)]"],
             ['div:has(span:has(b):first-child)', "div[descendant-or-self::*/*[((descendant-or-self::*/b[1]) and (name() = 'span')) and (position() = 1)][1]]"],
         ];
+    }
+
+    public static function getOfTypeWithoutTypeTestData(): iterable
+    {
+        yield ['*:first-of-type', '"*:first-of-type" is not implemented.'];
+        yield ['*:last-of-type', '"*:last-of-type" is not implemented.'];
+        yield ['*:nth-of-type(2)', '"*:nth-of-type()" is not implemented.'];
+        yield ['p > :nth-of-type(2)', '"*:nth-of-type()" is not implemented.'];
+        yield ['*:nth-last-of-type(2)', '"*:nth-last-of-type()" is not implemented.'];
+        yield [':is(:nth-of-type(2))', '"*:nth-of-type()" is not implemented.'];
+        yield ['e:is(:nth-of-type(2) + e)', '"*:nth-of-type()" is not implemented.'];
     }
 
     public static function getXmlLangTestData()
@@ -543,6 +566,15 @@ class TranslatorTest extends TestCase
             ['ol:nth-child(4):is(:nth-of-type(1))', ['first-ol']],
             ['ol:where(:not(.a)):nth-last-child(2):is(:nth-of-type(2))', ['second-ol']],
             ['ol:is(.a):where(:nth-of-type(1))', ['first-ol']],
+            ['li:is(:first-of-type)', ['first-li']],
+            ['ol:where(:last-of-type)', ['second-ol']],
+            ['ol:is(:nth-last-of-type(2))', ['first-ol']],
+            ['em:is(:only-of-type)', ['p-em']],
+            ['b:where(:only-of-type)', []],
+            ['b:is(:not(:nth-of-type(1)))', ['p-b2']],
+            ['b:not(:is(:nth-of-type(1)))', ['p-b2']],
+            ['li:is(li + :nth-of-type(3))', ['third-li']],
+            ['b:is(:is(:last-of-type))', ['p-b2']],
             [':is(#first-li, #second-li)', ['first-li', 'second-li']],
             ['a:is(#name-anchor, #tag-anchor)', ['name-anchor', 'tag-anchor']],
             [':is(.c)', ['first-ol', 'third-li', 'fourth-li']],
@@ -563,6 +595,16 @@ class TranslatorTest extends TestCase
             ['a:has(+ a)', ['name-anchor', 'tag-anchor']],
             ['li:has(+ li.c)', ['second-li', 'third-li']],
             ['li:has(+ :last-child)', ['sixth-li']],
+            ['li:has(+ li:nth-child(3))', ['second-li']],
+            ['a:has(+ a:first-child)', []],
+            ['a:has(~ a:nth-child(3))', ['name-anchor', 'tag-anchor']],
+            ['b:has(~ b:nth-of-type(2))', ['p-b']],
+            ['li:is()', []],
+            ['li:where()', []],
+            ['li:is(::before)', []],
+            ['li:is(#first-li, ::before)', ['first-li']],
+            ['li:where(::after, #second-li)', ['second-li']],
+            ['li:not(:is(::before))', ['first-li', 'second-li', 'third-li', 'fourth-li', 'fifth-li', 'sixth-li', 'seventh-li']],
             // HTML-specific
             [':link', ['link-href', 'tag-anchor', 'nofollow-anchor', 'area-href']],
             [':visited', []],
