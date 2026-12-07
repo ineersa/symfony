@@ -52,6 +52,8 @@ final class Renderer implements WidgetRendererInterface
 
     /** @var array<class-string, bool> */
     private array $postRenderOverridden = [];
+    /** @var array<class-string, bool> whether the container class lists its children itself, in all() */
+    private array $listsItsChildren = [];
 
     /** Current terminal columns, set during render() for breakpoint resolution */
     private ?int $currentColumns = null;
@@ -355,10 +357,13 @@ final class Renderer implements WidgetRendererInterface
 
         // Rows in the scrollback keep the placement of their last walk. Only a plain vertical
         // list allows that: chrome, alignment and postRender() read every row, and the height
-        // of a filling child depends on all of its siblings.
+        // of a filling child depends on all of its siblings. A container that lists its children
+        // itself may key, filter or order them otherwise than add() does, so the positions the
+        // skip keeps an eye on would not be theirs: it is always walked in full.
+        $listsItsChildren = $this->listsItsChildren[$widget::class] ??= ContainerWidget::class !== new \ReflectionMethod($widget, 'all')->getDeclaringClass()->name;
         $prefix = $skip && $this->skipAbove > 0 && Direction::Vertical === $direction && null === $verticalAlign
             && (null === $align || Align::Left === $align) && !$this->postRenderOverridden[$widget::class]
-            && $this->chromeApplier->isIdentity($resolvedStyle)
+            && !$listsItsChildren && $this->chromeApplier->isIdentity($resolvedStyle)
             ? $this->skipScrollbackRows($widget, $columns, $rows, $gap) : null;
         if (null === $prefix) {
             // Every child is walked: whatever changed since the last walk is seen now, and the rows

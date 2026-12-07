@@ -305,13 +305,45 @@ class ScrollbackSkipTest extends TestCase
     {
         [$tui, $screen] = $this->createScreenTui(4);
         $keyed = new NamedChildrenContainer();
-        $keyed->add(new TextWidget('header'));
-        $keyed->add(new TextWidget("B1\nB2\nB3\nB4"));
+        $keyed->add((new TextWidget('header'))->finalize());
+        $keyed->add($body = new TextWidget("B1\nB2\nB3\nB4"));
         $tui->add($keyed);
         $tui->requestRender();
         $tui->processRender();
+        $this->assertSame([['header'], ['B1', 'B2', 'B3', 'B4']], $this->screens($screen));
 
-        $this->assertSame([[], ['B1', 'B2', 'B3', 'B4']], $this->screens($screen));
+        // The next frame finds a row of the list in the scrollback.
+        $body->setText("B1\nB2\nB3 changed\nB4");
+        $tui->requestRender();
+        $tui->processRender();
+
+        $this->assertSame([['header'], ['B1', 'B2', 'B3 changed', 'B4']], $this->screens($screen));
+    }
+
+    public function testAContainerThatOrdersItsChildrenItselfIsWalkedInFull()
+    {
+        [$tui, $screen] = $this->createScreenTui(4);
+        $ordered = new ReversedChildrenContainer();
+        $ordered->add(new TextWidget("L1\nL2\nL3"));
+        $ordered->add((new TextWidget('A'))->finalize());
+        $ordered->add($b = (new TextWidget('B'))->finalize());
+        $tui->add($ordered);
+        $tui->requestRender();
+        $tui->processRender();
+        $this->assertSame([['B'], ['A', 'L1', 'L2', 'L3']], $this->screens($screen));
+
+        // The list is laid out again for a restyle: the row of B in the scrollback is skipped.
+        $ordered->setStyle(new Style(direction: Direction::Vertical));
+        $tui->requestRender();
+        $tui->processRender();
+        $this->assertSame([['B'], ['A', 'L1', 'L2', 'L3']], $this->screens($screen));
+
+        // B changes: it is the first listed child, though it is the last one added.
+        $b->setText("B1\nB2");
+        $tui->requestRender();
+        $tui->processRender();
+
+        $this->assertSame([['B', 'B2'], ['A', 'L1', 'L2', 'L3']], $this->screens($screen));
     }
 
     private function forgetVisits(array $widgets): void
