@@ -14,6 +14,7 @@ namespace Symfony\Component\Tui\Tests;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\EventDispatcher\EventDispatcher;
 use Symfony\Component\Tui\Render\RenderContext;
+use Symfony\Component\Tui\Style\Align;
 use Symfony\Component\Tui\Style\Direction;
 use Symfony\Component\Tui\Style\Style;
 use Symfony\Component\Tui\Terminal\ScreenBuffer;
@@ -249,6 +250,31 @@ class ScrollbackSkipTest extends TestCase
         $tui->processRender();
 
         $this->assertSame([['A', 'B'], ['L1', 'L2', 'L3', 'L4']], $this->screens($screen));
+    }
+
+    public function testAnAlignedAncestorDoesNotShiftTheRowsSkippedWithTheirGaps()
+    {
+        [$tui, $screen] = $this->createScreenTui(4);
+        $page = new ContainerWidget();
+        $page->setStyle(new Style(direction: Direction::Vertical, align: Align::Right));
+        $list = new ContainerWidget();
+        $list->setStyle(new Style(direction: Direction::Vertical, gap: 1));
+        $list->add((new TextWidget('A'))->finalize());
+        $list->add((new TextWidget('B'))->finalize());
+        $page->add($list);
+        $page->add(new TextWidget("T1\nT2\nT3\nT4\nT5"));
+        $tui->add($page);
+        $tui->requestRender();
+        $tui->processRender();
+        $this->assertSame([['A', '', 'B'], ['T2', 'T3', 'T4', 'T5']], $this->screens($screen));
+
+        // The list is laid out again for a child that takes no row: of the list only its skipped rows are
+        // left, and a gap is among them.
+        $list->add(new ContainerWidget());
+        $tui->requestRender();
+        $tui->processRender();
+
+        $this->assertSame([['A', '', 'B'], ['T2', 'T3', 'T4', 'T5']], $this->screens($screen));
     }
 
     private function forgetVisits(array $widgets): void

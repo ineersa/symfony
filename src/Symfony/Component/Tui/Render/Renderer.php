@@ -500,7 +500,9 @@ final class Renderer implements WidgetRendererInterface
             [, $childCommitted, $childTransient] = $this->regionCache[$child];
             $prefix->regions->fold($child, $offset, $height, $childCommitted, $childTransient);
             if ($prefix->placedCount > 0 && $gap > 0) {
-                $prefix->parts[] = new ArrayLineBuffer(array_fill(0, $gap, str_repeat(' ', max(1, $columns))));
+                // As wide as a laid out gap, so that an aligned ancestor leaves these rows alone too.
+                $prefix->parts[] = new ArrayLineBuffer(array_fill(0, $gap, str_repeat(' ', $gapWidth = max(1, $columns))));
+                $prefix->maxVisibleWidth = max($prefix->maxVisibleWidth, $gapWidth);
             }
             $prefix->parts[] = $lines;
             ++$prefix->placedCount;
