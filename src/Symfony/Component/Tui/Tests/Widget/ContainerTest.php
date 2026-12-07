@@ -573,6 +573,47 @@ class ContainerTest extends TestCase
         $this->assertSame(2, $updatedIdx - $firstIdx, 'Gap of 1 should produce 1 blank line between children');
     }
 
+    public function testVerticalExpansionFollowsTheChildren()
+    {
+        $container = new ContainerWidget();
+        $this->assertFalse($container->isVerticallyExpanded());
+
+        $container->add($child = new ContainerWidget());
+        $this->assertFalse($container->isVerticallyExpanded());
+
+        $child->expandVertically(true);
+        $this->assertTrue($container->isVerticallyExpanded());
+
+        $child->expandVertically(false);
+        $this->assertFalse($container->isVerticallyExpanded());
+
+        // It propagates from a descendant too, and stops when the descendant leaves.
+        $child->add($grandchild = new ContainerWidget());
+        $grandchild->expandVertically(true);
+        $this->assertTrue($child->isVerticallyExpanded());
+        $this->assertTrue($container->isVerticallyExpanded());
+
+        $child->remove($grandchild);
+        $this->assertFalse($child->isVerticallyExpanded());
+        $this->assertFalse($container->isVerticallyExpanded());
+
+        $container->add($other = (new ContainerWidget())->expandVertically(true));
+        $this->assertTrue($container->isVerticallyExpanded());
+        $container->remove($child);
+        $this->assertTrue($container->isVerticallyExpanded());
+        $container->remove($other);
+        $this->assertFalse($container->isVerticallyExpanded());
+
+        $container->add((new ContainerWidget())->expandVertically(true));
+        $container->clear();
+        $this->assertFalse($container->isVerticallyExpanded());
+
+        // The expansion of the container itself does not depend on its children.
+        $container->expandVertically(true);
+        $container->clear();
+        $this->assertTrue($container->isVerticallyExpanded());
+    }
+
     /**
      * @return string[]
      */

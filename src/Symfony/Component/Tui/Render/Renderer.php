@@ -248,12 +248,10 @@ final class Renderer implements WidgetRendererInterface
             $vertical = Direction::Vertical === ($style->getDirection() ?? Direction::Vertical);
             // Children skipped above the scrollback keep the placement and the regions of their last walk.
             $regions = null !== $prefix ? clone $prefix->regions : new RegionSummary($style->getGap() ?? 0, $vertical);
-            $index = 0;
             $skipped = null !== $prefix ? $prefix->scanned : 0;
-            foreach ($widget->all() as $child) {
-                if ($index++ < $skipped) {
-                    continue;
-                }
+            $children = $widget->all();
+            for ($index = $skipped, $count = \count($children); $index < $count; ++$index) {
+                $child = $children[$index];
                 if (!$this->positionTracker->wasPlaced($child) || null === $rect = $this->positionTracker->getWidgetRect($child)) {
                     continue;
                 }
@@ -359,9 +357,13 @@ final class Renderer implements WidgetRendererInterface
             && (null === $align || Align::Left === $align) && !$this->postRenderOverridden[$widget::class]
             && $this->chromeApplier->isIdentity($resolvedStyle)
             ? $this->skipScrollbackRows($widget, $columns, $rows, $gap) : null;
+        if (null === $prefix) {
+            // Every child is walked, so whatever changed since the last walk is seen now.
+            $widget->takeLowestInvalidatedChild();
+        }
 
         $children = array_values(array_filter(
-            null === $prefix ? $widget->all() : array_slice($widget->all(), $prefix->scanned),
+            null === $prefix ? $widget->all() : \array_slice($widget->all(), $prefix->scanned),
             fn (AbstractWidget $child) => !$this->resolveStyle($child)->getHidden(),
         ));
 

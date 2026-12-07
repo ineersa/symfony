@@ -42,7 +42,7 @@ final class RegionSummary
     }
 
     /**
-     * @param int                $offset         first row of the child, relative to its container
+     * @param int                   $offset         first row of the child, relative to its container
      * @param list<array{int, int}> $childTransient rows of the child that only removable rows cover
      */
     public function fold(AbstractWidget $child, int $offset, int $rows, int $childCommitted, array $childTransient): void

@@ -1,0 +1,195 @@
+<?php
+
+/*
+ * This file is part of the Symfony package.
+ *
+ * (c) Fabien Potencier <fabien@symfony.com>
+ *
+ * For the full copyright and license information, please view the LICENSE
+ * file that was distributed with this source code.
+ */
+
+namespace Symfony\Component\Tui\Tests;
+
+use PHPUnit\Framework\TestCase;
+use Symfony\Component\EventDispatcher\EventDispatcher;
+use Symfony\Component\Tui\Render\RenderContext;
+use Symfony\Component\Tui\Style\Direction;
+use Symfony\Component\Tui\Style\Style;
+use Symfony\Component\Tui\Terminal\ScreenBuffer;
+use Symfony\Component\Tui\Terminal\TerminalInterface;
+use Symfony\Component\Tui\Tui;
+use Symfony\Component\Tui\Widget\ContainerWidget;
+use Symfony\Component\Tui\Widget\TextWidget;
+
+/**
+ * Rows that reached the scrollback are not visited again by an ordinary frame.
+ */
+class ScrollbackSkipTest extends TestCase
+{
+    /** Four finalized two-row messages with a one-row gap, then a live two-row tail: the first three messages end up in the scrollback. */
+    private const array SCREEN_4 = [['A0', 'B0', '', 'A1', 'B1', '', 'A2', 'B2', '', 'A3'], ['B3', '', 'L1', 'L2']];
+
+    private const array SCREEN_6 = [['A0', 'B0', '', 'A1', 'B1', '', 'A2', 'B2'], ['', 'A3', 'B3', '', 'L1', 'L2']];
+
+    public function testRowsInTheScrollbackAreNotVisitedAgain()
+    {
+        [$tui, $screen, , $committed, $tail] = $this->createLongList(4);
+        $this->assertSame(self::SCREEN_4, $this->screens($screen));
+        $this->assertSame([2, 2, 2, 2], array_map(static fn (CountingTextWidget $widget): int => $widget->visits, $committed));
+
+        $tail->setText("L1\nL2 changed");
+        $tui->requestRender();
+        $tui->processRender();
+
+        $this->assertSame([2, 2, 2], \array_slice(array_map(static fn (CountingTextWidget $widget): int => $widget->visits, $committed), 0, 3), 'a row in the scrollback is neither prepared nor rendered');
+        $this->assertSame([1, 1, 1, 1], array_map(static fn (CountingTextWidget $widget): int => $widget->renders, $committed));
+        $this->assertSame([4, 2], [$tail->visits, $tail->renders]);
+        $this->assertSame([self::SCREEN_4[0], ['B3', '', 'L1', 'L2 changed']], $this->screens($screen));
+    }
+
+    public function testAReplayWithoutChangesVisitsNoRow()
+    {
+        [$tui, $screen, , $committed, $tail] = $this->createLongList(4);
+        $this->forgetVisits([...$committed, $tail]);
+
+        $tui->requestRender(true);
+        $tui->processRender();
+
+        $this->assertSame([[0, 0], [0, 0], [0, 0], [0, 0], [0, 0]], array_map(static fn (CountingTextWidget $widget): array => [$widget->visits, $widget->renders], [...$committed, $tail]));
+        $this->assertSame(self::SCREEN_4, $this->screens($screen));
+    }
+
+    public function testAChangedRowInTheScrollbackIsRenderedAgain()
+    {
+        [$tui, $screen, , $committed] = $this->createLongList(4);
+        $this->forgetVisits($committed);
+
+        $committed[1]->setText("A1 changed\nB1 changed");
+        $tui->requestRender(true);
+        $tui->processRender();
+
+        $this->assertSame([0, 1, 0, 0], array_map(static fn (CountingTextWidget $widget): int => $widget->renders, $committed));
+        $this->assertSame([['A0', 'B0', '', 'A1 changed', 'B1 changed', '', 'A2', 'B2', '', 'A3'], ['B3', '', 'L1', 'L2']], $this->screens($screen));
+    }
+
+    public function testRowsStayRightWhenARowAboveTheListComesAndGoes()
+    {
+        [$tui, $screen, $list, $committed] = $this->createLongList(6);
+        $this->assertSame(self::SCREEN_6, $this->screens($screen));
+
+        // Rows above a finalized widget need a full render to change.
+        $tui->remove($list);
+        $tui->add($popup = (new TextWidget('popup'))->transient());
+        $tui->add($list);
+        $tui->requestRender(true);
+        $tui->processRender();
+        $this->assertSame([['popup', ...self::SCREEN_6[0]], self::SCREEN_6[1]], $this->screens($screen));
+        $this->assertSame([1, 1, 1, 1], array_map(static fn (CountingTextWidget $widget): int => $widget->renders, $committed));
+
+        $tui->remove($popup);
+        $tui->requestRender(true);
+        $tui->processRender();
+        $this->assertSame(self::SCREEN_6, $this->screens($screen));
+
+        // Without the full render the next ordinary frame skips the rows again.
+        $list->add(new TextWidget('footer'));
+        $tui->requestRender();
+        $tui->processRender();
+        $this->assertSame([[...self::SCREEN_6[0], '', 'A3'], ['B3', '', 'L1', 'L2', '', 'footer']], $this->screens($screen));
+        $this->assertSame([1, 1, 1, 1], array_map(static fn (CountingTextWidget $widget): int => $widget->renders, $committed));
+    }
+
+    public function testASkippedWidgetDoesNotRunItsBeforeRenderHook()
+    {
+        [$tui, $screen] = $this->createScreenTui(4);
+        $list = new ContainerWidget();
+        $list->add($hook = (new CountingTextWidget("A\nB"))->finalize());
+        $list->add((new TextWidget("C\nD\nE\nF"))->finalize());
+        $list->add(new TextWidget('tail'));
+        $tui->add($list);
+        $tui->requestRender();
+        $tui->processRender();
+        $this->assertSame([['A', 'B', 'C'], ['D', 'E', 'F', 'tail']], $this->screens($screen));
+        $this->assertSame([1, 2], [$hook->renders, $hook->visits]);
+
+        // The list is laid out again for its new footer; the rows of the hook are in the scrollback.
+        $list->add(new TextWidget('footer'));
+        $tui->requestRender();
+        $tui->processRender();
+        $this->assertSame([['A', 'B', 'C', 'D'], ['E', 'F', 'tail', 'footer']], $this->screens($screen));
+        $this->assertSame([1, 2], [$hook->renders, $hook->visits], 'a row in the scrollback is not visited');
+    }
+
+    private function forgetVisits(array $widgets): void
+    {
+        array_map(static fn (CountingTextWidget $widget) => $widget->visits = $widget->renders = 0, $widgets);
+    }
+
+    /** The scrollback and the screen, trailing blanks trimmed. */
+    private function screens(ScreenBuffer $screen): array
+    {
+        $trim = static fn (array $lines): array => array_map(static fn (string $line): string => rtrim($line), $lines);
+
+        return [$trim($screen->getScrollback()), $trim($screen->getLines())];
+    }
+
+    /**
+     * A committed-regions Tui on a 40x$rows screen showing four finalized two-row messages with a
+     * one-row gap, followed by a live two-row tail.
+     *
+     * @return array{Tui, ScreenBuffer, ContainerWidget, list<CountingTextWidget>, CountingTextWidget}
+     */
+    private function createLongList(int $rows): array
+    {
+        [$tui, $screen] = $this->createScreenTui($rows);
+        $list = new ContainerWidget();
+        $list->setStyle(new Style(direction: Direction::Vertical, gap: 1));
+        $committed = [];
+        for ($i = 0; $i < 4; ++$i) {
+            $list->add($committed[] = (new CountingTextWidget("A{$i}\nB{$i}"))->finalize());
+        }
+        $list->add($tail = new CountingTextWidget("L1\nL2"));
+        $tui->add($list);
+        $tui->requestRender();
+        $tui->processRender();
+
+        return [$tui, $screen, $list, $committed, $tail];
+    }
+
+    /**
+     * @return array{Tui, ScreenBuffer}
+     */
+    private function createScreenTui(int $rows): array
+    {
+        $screen = new ScreenBuffer(40, $rows);
+        $terminal = $this->createStub(TerminalInterface::class);
+        $terminal->method('getEventDispatcher')->willReturn(new EventDispatcher());
+        $terminal->method('getColumns')->willReturn(40);
+        $terminal->method('getRows')->willReturn($rows);
+        $terminal->method('isVirtual')->willReturn(false);
+        $terminal->method('write')->willReturnCallback($screen->write(...));
+        $tui = new Tui(terminal: $terminal, committedRegions: true);
+        $tui->start();
+
+        return [$tui, $screen];
+    }
+}
+
+class CountingTextWidget extends TextWidget
+{
+    public int $visits = 0;
+    public int $renders = 0;
+
+    public function beforeRender(): void
+    {
+        ++$this->visits;
+    }
+
+    public function render(RenderContext $context): array
+    {
+        ++$this->renders;
+
+        return parent::render($context);
+    }
+}

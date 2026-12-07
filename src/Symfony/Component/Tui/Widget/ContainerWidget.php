@@ -43,8 +43,8 @@ class ContainerWidget extends AbstractWidget implements WidgetContainerInterface
     /** @var AbstractWidget[] */
     private array $children = [];
     private bool $verticallyExpanded = false;
-    private ?bool $isVerticallyExpandedCache = null;
-    private int $isVerticallyExpandedRevision = -1;
+    /** @var array<int, true> object id of each child that expands vertically */
+    private array $expandedChildren = [];
     /** @var array<int, int> child object id => index in the list of children */
     private array $childIndexes = [];
     private int $lowestInvalidatedChild = \PHP_INT_MAX;
@@ -57,6 +57,7 @@ class ContainerWidget extends AbstractWidget implements WidgetContainerInterface
         $this->childIndexes[spl_object_id($widget)] = \count($this->children);
         $this->children[] = $widget;
         $this->attachChild($widget);
+        $this->trackExpansion($widget);
         $this->invalidate();
 
         return $this;
@@ -71,8 +72,10 @@ class ContainerWidget extends AbstractWidget implements WidgetContainerInterface
             $this->detachChild($this->children[$index]);
             array_splice($this->children, $index, 1);
             $this->childIndexes = [];
+            $this->expandedChildren = [];
             foreach ($this->children as $i => $child) {
                 $this->childIndexes[spl_object_id($child)] = $i;
+                $this->trackExpansion($child);
             }
             $this->lowestInvalidatedChild = 0;
             $this->invalidate();
@@ -94,6 +97,7 @@ class ContainerWidget extends AbstractWidget implements WidgetContainerInterface
         if ($this->children) {
             $this->children = [];
             $this->childIndexes = [];
+            $this->expandedChildren = [];
             $this->lowestInvalidatedChild = 0;
             $this->invalidate();
         }
@@ -129,29 +133,24 @@ class ContainerWidget extends AbstractWidget implements WidgetContainerInterface
     /**
      * Check if the container should fill available height.
      *
-     * Returns true if explicitly set, or if any child needs to expand vertically.
-     * This allows vertical expansion to propagate up automatically from descendants.
+     * Returns true if explicitly set, or if any child needs to expand vertically, so that vertical
+     * expansion propagates up from descendants. A child is asked when it joins and each time it
+     * invalidates itself: a child that changes its answer has to do so, as expandVertically() does.
+     * That keeps the answer constant work, whatever the number of children.
      */
     public function isVerticallyExpanded(): bool
     {
-        $revision = $this->getRenderRevision();
-        if ($this->isVerticallyExpandedRevision === $revision) {
-            return $this->isVerticallyExpandedCache;
+        return $this->verticallyExpanded || [] !== $this->expandedChildren;
+    }
+
+    private function trackExpansion(AbstractWidget $child): void
+    {
+        $id = spl_object_id($child);
+        if ($child instanceof VerticallyExpandableInterface && $child->isVerticallyExpanded()) {
+            $this->expandedChildren[$id] = true;
+        } else {
+            unset($this->expandedChildren[$id]);
         }
-
-        $this->isVerticallyExpandedRevision = $revision;
-
-        if ($this->verticallyExpanded) {
-            return $this->isVerticallyExpandedCache = true;
-        }
-
-        foreach ($this->all() as $child) {
-            if ($child instanceof VerticallyExpandableInterface && $child->isVerticallyExpanded()) {
-                return $this->isVerticallyExpandedCache = true;
-            }
-        }
-
-        return $this->isVerticallyExpandedCache = false;
     }
 
     /**
@@ -169,6 +168,8 @@ class ContainerWidget extends AbstractWidget implements WidgetContainerInterface
 
     final protected function onChildInvalidated(AbstractWidget $child): void
     {
+        $this->trackExpansion($child);
+
         // A child the container does not list itself can sit anywhere.
         $this->lowestInvalidatedChild = min($this->lowestInvalidatedChild, $this->childIndexes[spl_object_id($child)] ?? 0);
 
