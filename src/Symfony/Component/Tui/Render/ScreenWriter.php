@@ -112,9 +112,6 @@ final class ScreenWriter
     }
 
     /**
-     * Map a frame row to its last displayed row, without clipping off-screen rows.
-     */
-    /**
      * First row of the next frame whose content is still read.
      *
      * The rows above it reached the scrollback and are only read again by a replay, which starts at the first row.
@@ -130,6 +127,9 @@ final class ScreenWriter
         return $this->scrollbackLineCount;
     }
 
+    /**
+     * Map a frame row to its last displayed row, without clipping off-screen rows.
+     */
     public function getDisplayedRow(int $row): int
     {
         if (!$this->committedRegions) {
