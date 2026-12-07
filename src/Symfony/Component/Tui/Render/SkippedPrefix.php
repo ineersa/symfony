@@ -33,6 +33,8 @@ final class SkippedPrefix
     public int $height = 0;
     public int $placedCount = 0;
     public int $maxVisibleWidth = 0;
+    /** Skipped children that are not hidden: the placed ones and those that take no row. The layout spaces them like the others. */
+    public int $visibleCount = 0;
 
     /** @var list<LineBufferInterface> lines of each skipped child, with the gap that precedes it */
     public array $parts = [];

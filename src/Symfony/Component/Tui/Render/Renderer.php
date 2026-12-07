@@ -483,8 +483,9 @@ final class Renderer implements WidgetRendererInterface
             $height = \count($lines);
             $offset = $prefix->height + ($prefix->placedCount > 0 ? $gap : 0);
             if (0 === $height) {
-                // Never placed: it takes no row.
+                // Never placed: it takes no row, but it is one of the children the layout spaces.
                 ++$prefix->scanned;
+                ++$prefix->visibleCount;
                 continue;
             }
             $rect = $tracker->getWidgetRect($child);
@@ -501,6 +502,7 @@ final class Renderer implements WidgetRendererInterface
             }
             $prefix->parts[] = $lines;
             ++$prefix->placedCount;
+            ++$prefix->visibleCount;
             $prefix->height = $offset + $height;
             $prefix->maxVisibleWidth = max($prefix->maxVisibleWidth, $lines->getMaxVisibleWidth());
             ++$prefix->scanned;

@@ -19,6 +19,7 @@ use Symfony\Component\Tui\Style\Style;
 use Symfony\Component\Tui\Terminal\ScreenBuffer;
 use Symfony\Component\Tui\Terminal\TerminalInterface;
 use Symfony\Component\Tui\Tui;
+use Symfony\Component\Tui\Widget\AbstractWidget;
 use Symfony\Component\Tui\Widget\ContainerWidget;
 use Symfony\Component\Tui\Widget\TextWidget;
 
@@ -149,6 +150,33 @@ class ScrollbackSkipTest extends TestCase
         $this->assertSame($expected, $this->screens($screen));
     }
 
+    public function testAChildThatTakesNoRowStillCountsForTheGapBeforeAFillingChild()
+    {
+        [$tui, $screen] = $this->createScreenTui(8);
+        $list = new ContainerWidget();
+        $list->setStyle(new Style(direction: Direction::Vertical, gap: 1));
+        $list->add((new CountingTextWidget('A'))->finalize());
+        $list->add(new EmptyWidget());
+        $filling = new ContainerWidget();
+        $filling->setStyle(new Style(direction: Direction::Vertical));
+        $filling->add(new CountingTextWidget('F'));
+        $filling->expandVertically(true);
+        $list->add($filling);
+        $list->add($big = new CountingTextWidget("M1\nM2\nM3\nM4\nM5\nM6\nM7\nM8"));
+        $list->add(new CountingTextWidget('T'));
+        $tui->add($list);
+        $tui->add(new CountingTextWidget('footer'));
+        $tui->requestRender();
+        $tui->processRender();
+
+        // The big message goes without a full render: the message before the tail fills the rows that are left.
+        $big->setStyle(new Style(hidden: true));
+        $tui->requestRender();
+        $tui->processRender();
+
+        $this->assertSame([['A'], ['', '', 'F', '', '', 'T', '', 'footer']], $this->screens($screen));
+    }
+
     public function testASkippedWidgetDoesNotRunItsBeforeRenderHook()
     {
         [$tui, $screen] = $this->createScreenTui(4);
@@ -240,5 +268,13 @@ class CountingTextWidget extends TextWidget
         ++$this->renders;
 
         return parent::render($context);
+    }
+}
+
+final class EmptyWidget extends AbstractWidget
+{
+    public function render(RenderContext $context): array
+    {
+        return [];
     }
 }
