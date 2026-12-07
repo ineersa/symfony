@@ -277,6 +277,30 @@ class ScrollbackSkipTest extends TestCase
         $this->assertSame([['A', '', 'B'], ['T2', 'T3', 'T4', 'T5']], $this->screens($screen));
     }
 
+    public function testAFillingChildAfterSkippedRowsCountsEachGapOnce()
+    {
+        [$tui, $screen] = $this->createScreenTui(12);
+        $list = new ContainerWidget();
+        $list->setStyle(new Style(direction: Direction::Vertical, gap: 1));
+        $list->add((new TextWidget('A'))->finalize());
+        $list->add((new TextWidget('B'))->finalize());
+        $list->add($filling = new NumberedRowsWidget('F'));
+        $filling->expandVertically(true);
+        $list->add($tall = new TextWidget("T1\nT2\nT3\nT4\nT5\nT6\nT7\nT8"));
+        $tui->add($list);
+        $tui->add(new TextWidget('footer'));
+        $tui->requestRender();
+        $tui->processRender();
+        $this->assertSame([['A', '', 'B'], ['', 'F1', '', 'T1', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'T8', 'footer']], $this->screens($screen));
+
+        // The tall block goes without a full render: the filling child takes the rows that are left.
+        $tall->setStyle(new Style(hidden: true));
+        $tui->requestRender();
+        $tui->processRender();
+
+        $this->assertSame([['A', '', 'B'], ['', '', '', '', 'F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'footer']], $this->screens($screen));
+    }
+
     private function forgetVisits(array $widgets): void
     {
         array_map(static fn (CountingTextWidget $widget) => $widget->visits = $widget->renders = 0, $widgets);

@@ -116,14 +116,17 @@ final class LayoutEngine
 
         // The rows skipped in the scrollback come first; the first child laid out here follows their gap.
         $leadingChildren = 0;
+        $skippedGaps = 0;
         if (null !== $prefix) {
             $segments[] = $prefix->lines();
             $lineCount = $prefix->height;
             $first = false;
             $leadingChildren = $prefix->visibleCount;
+            // The gaps between the skipped children that take rows are part of their height already.
+            $skippedGaps = max(0, $prefix->placedCount - 1);
         }
 
-        $totalGapRows = $gap * max(0, $leadingChildren + \count($children) - 1);
+        $totalGapRows = $gap * max(0, $leadingChildren + \count($children) - 1 - $skippedGaps);
         $remainingRows = $rows - $totalGapRows - $lineCount;
 
         $fillChildren = [];
