@@ -67,7 +67,9 @@ final class DeferredLineBuffer implements LineBufferInterface
 
     private function lines(): LineBufferInterface
     {
-        // Parts are only appended, so the ones recorded for this frame never change.
-        return $this->lines ??= new ConcatenatedLineBuffer(\array_slice($this->prefix->parts, 0, $this->partCount));
+        // Parts are only appended, so the ones recorded for this frame never change. They are
+        // read into one array: a replay walks every row, one call per nested buffer would cost
+        // more than the rows themselves.
+        return $this->lines ??= new ArrayLineBuffer((new ConcatenatedLineBuffer(\array_slice($this->prefix->parts, 0, $this->partCount)))->toArray());
     }
 }
