@@ -251,7 +251,8 @@ final class Renderer implements WidgetRendererInterface
             // Children skipped above the scrollback keep the placement and the regions of their last walk.
             $regions = null !== $prefix ? clone $prefix->regions : new RegionSummary($style->getGap() ?? 0, $vertical);
             $skipped = null !== $prefix ? $prefix->scanned : 0;
-            $children = $widget->all();
+            // A container may key the children it lists: what counts here is their position.
+            $children = array_values($widget->all());
             for ($index = $skipped, $count = \count($children); $index < $count; ++$index) {
                 $child = $children[$index];
                 if (!$this->positionTracker->wasPlaced($child) || null === $rect = $this->positionTracker->getWidgetRect($child)) {

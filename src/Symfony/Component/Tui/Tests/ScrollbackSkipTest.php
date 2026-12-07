@@ -301,6 +301,19 @@ class ScrollbackSkipTest extends TestCase
         $this->assertSame([['A', '', 'B'], ['', '', '', '', 'F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'footer']], $this->screens($screen));
     }
 
+    public function testAContainerThatKeysItsChildrenIsWalkedLikeAnyOther()
+    {
+        [$tui, $screen] = $this->createScreenTui(4);
+        $keyed = new NamedChildrenContainer();
+        $keyed->add(new TextWidget('header'));
+        $keyed->add(new TextWidget("B1\nB2\nB3\nB4"));
+        $tui->add($keyed);
+        $tui->requestRender();
+        $tui->processRender();
+
+        $this->assertSame([[], ['B1', 'B2', 'B3', 'B4']], $this->screens($screen));
+    }
+
     private function forgetVisits(array $widgets): void
     {
         array_map(static fn (CountingTextWidget $widget) => $widget->visits = $widget->renders = 0, $widgets);
