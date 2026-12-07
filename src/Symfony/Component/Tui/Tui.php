@@ -533,7 +533,8 @@ class Tui implements RenderRequestorInterface, TickRuntimeInterface
             $this->renderRequested = false;
             $columns = $this->terminal->getColumns();
             $rows = $this->terminal->getRows();
-            $lines = $this->renderer->renderFrame($this->root, $columns, $rows);
+            // Rows already in the scrollback are not rendered again until a replay needs them.
+            $lines = $this->renderer->renderFrame($this->root, $columns, $rows, $this->screenWriter->getFirstRequiredRow());
             $this->screenWriter->writeFrame($lines, $this->renderer->getCommittedLineCount(), $this->renderer->getTransientRowCount());
         }
     }

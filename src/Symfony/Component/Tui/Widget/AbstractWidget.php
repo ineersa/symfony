@@ -260,8 +260,18 @@ abstract class AbstractWidget
         $this->renderCacheLines = null;
 
         if (null !== $this->parent) {
-            $this->parent->invalidate();
+            $this->parent->onChildInvalidated($this);
         }
+    }
+
+    /**
+     * A direct child was invalidated, so this widget changes too.
+     *
+     * @internal Called by invalidate()
+     */
+    protected function onChildInvalidated(self $child): void
+    {
+        $this->invalidate();
     }
 
     final public function getRenderRevision(): int

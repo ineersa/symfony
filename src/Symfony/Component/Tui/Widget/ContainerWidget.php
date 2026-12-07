@@ -45,12 +45,16 @@ class ContainerWidget extends AbstractWidget implements WidgetContainerInterface
     private bool $verticallyExpanded = false;
     private ?bool $isVerticallyExpandedCache = null;
     private int $isVerticallyExpandedRevision = -1;
+    /** @var array<int, int> child object id => index in the list of children */
+    private array $childIndexes = [];
+    private int $lowestInvalidatedChild = \PHP_INT_MAX;
 
     /**
      * @return $this
      */
     public function add(AbstractWidget $widget): static
     {
+        $this->childIndexes[spl_object_id($widget)] = \count($this->children);
         $this->children[] = $widget;
         $this->attachChild($widget);
         $this->invalidate();
@@ -66,6 +70,11 @@ class ContainerWidget extends AbstractWidget implements WidgetContainerInterface
         if (false !== $index = array_search($widget, $this->children, true)) {
             $this->detachChild($this->children[$index]);
             array_splice($this->children, $index, 1);
+            $this->childIndexes = [];
+            foreach ($this->children as $i => $child) {
+                $this->childIndexes[spl_object_id($child)] = $i;
+            }
+            $this->lowestInvalidatedChild = 0;
             $this->invalidate();
         }
 
@@ -84,6 +93,8 @@ class ContainerWidget extends AbstractWidget implements WidgetContainerInterface
         }
         if ($this->children) {
             $this->children = [];
+            $this->childIndexes = [];
+            $this->lowestInvalidatedChild = 0;
             $this->invalidate();
         }
 
@@ -141,6 +152,27 @@ class ContainerWidget extends AbstractWidget implements WidgetContainerInterface
         }
 
         return $this->isVerticallyExpandedCache = false;
+    }
+
+    /**
+     * The lowest index among the children invalidated since the last call, or the number of children.
+     *
+     * @internal Used by the Renderer to tell whether rows it skipped still hold
+     */
+    public function takeLowestInvalidatedChild(): int
+    {
+        $lowest = min($this->lowestInvalidatedChild, \count($this->children));
+        $this->lowestInvalidatedChild = \PHP_INT_MAX;
+
+        return $lowest;
+    }
+
+    final protected function onChildInvalidated(AbstractWidget $child): void
+    {
+        // A child the container does not list itself can sit anywhere.
+        $this->lowestInvalidatedChild = min($this->lowestInvalidatedChild, $this->childIndexes[spl_object_id($child)] ?? 0);
+
+        $this->invalidate();
     }
 
     /**
