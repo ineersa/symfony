@@ -216,7 +216,7 @@ final class Renderer implements WidgetRendererInterface
             if (null !== $prefix && \count($widget->all()) !== $childCount) {
                 // A hook changed the children while they were laid out: their indices no longer name the skipped ones.
                 unset($this->skippedPrefixes[$widget]);
-                [$lines] = $this->renderContainer($widget, $styledContext, $resolvedStyle, skip: false);
+                [$lines, $prefix] = $this->renderContainer($widget, $styledContext, $resolvedStyle, skip: false);
             }
         } else {
             $innerContext = $this->chromeApplier->computeInnerContext($styledContext, $resolvedStyle);

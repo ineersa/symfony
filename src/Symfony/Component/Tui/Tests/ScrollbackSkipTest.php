@@ -22,6 +22,7 @@ use Symfony\Component\Tui\Tui;
 use Symfony\Component\Tui\Widget\AbstractWidget;
 use Symfony\Component\Tui\Widget\ContainerWidget;
 use Symfony\Component\Tui\Widget\TextWidget;
+use Symfony\Component\Tui\Widget\VerticallyExpandableInterface;
 
 /**
  * Rows that reached the scrollback are not visited again by an ordinary frame.
@@ -227,6 +228,29 @@ class ScrollbackSkipTest extends TestCase
         $this->assertSame([['A0', 'B0', '', 'A1', 'B1', '', 'A2', 'B2', '', 'A3', 'B3'], ['L1', 'L2 changed again', '', 'new']], $this->screens($screen));
     }
 
+    public function testRowsAreNotLostWhenAHookChangesTheChildrenWhileTheyAreLaidOut()
+    {
+        [$tui, $screen] = $this->createScreenTui(4);
+        $tui->add($hidden = (new TextWidget('hidden'))->setStyle(new Style(hidden: true)));
+        $tui->add((new TextWidget('A'))->finalize());
+        $tui->add((new TextWidget('B'))->finalize());
+        $tui->add($live = new HookedTextWidget("L1\nL2\nL3"));
+        $tui->requestRender();
+        $tui->processRender();
+        $this->assertSame([['A'], ['B', 'L1', 'L2', 'L3']], $this->screens($screen));
+
+        // The hook runs while the root lays out its children again: a child goes and the live rows grow by one.
+        $live->hook = static function (TextWidget $widget) use ($tui, $hidden): void {
+            $tui->remove($hidden);
+            $widget->setText("L1\nL2\nL3\nL4");
+        };
+        $live->setText("L1\nL2\nL3 changed");
+        $tui->requestRender();
+        $tui->processRender();
+
+        $this->assertSame([['A', 'B'], ['L1', 'L2', 'L3', 'L4']], $this->screens($screen));
+    }
+
     private function forgetVisits(array $widgets): void
     {
         array_map(static fn (CountingTextWidget $widget) => $widget->visits = $widget->renders = 0, $widgets);
@@ -305,5 +329,87 @@ final class EmptyWidget extends AbstractWidget
     public function render(RenderContext $context): array
     {
         return [];
+    }
+}
+
+/** A text widget that runs a hook once, in the first beforeRender() after the hook was set. */
+final class HookedTextWidget extends TextWidget
+{
+    public ?\Closure $hook = null;
+
+    public function beforeRender(): void
+    {
+        if (null !== $hook = $this->hook) {
+            $this->hook = null;
+            $hook($this);
+        }
+    }
+}
+
+/** As many numbered rows as the layout gives it. */
+final class NumberedRowsWidget extends AbstractWidget implements VerticallyExpandableInterface
+{
+    private bool $expanded = false;
+
+    public function __construct(private readonly string $label)
+    {
+    }
+
+    public function expandVertically(bool $expand): static
+    {
+        $this->expanded = $expand;
+        $this->invalidate();
+
+        return $this;
+    }
+
+    public function isVerticallyExpanded(): bool
+    {
+        return $this->expanded;
+    }
+
+    public function render(RenderContext $context): array
+    {
+        $rows = $context->getRows();
+
+        return 0 < $rows ? array_map(fn (int $row): string => $this->label.$row, range(1, $rows)) : [];
+    }
+}
+
+/** Lists the children it was given under names of its own. */
+final class NamedChildrenContainer extends ContainerWidget
+{
+    /** @var array<string, AbstractWidget> */
+    private array $named = [];
+
+    public function add(AbstractWidget $widget): static
+    {
+        $this->named['part'.\count($this->named)] = $widget;
+
+        return parent::add($widget);
+    }
+
+    public function all(): array
+    {
+        return $this->named;
+    }
+}
+
+/** Lists the children it was given in the opposite order. */
+final class ReversedChildrenContainer extends ContainerWidget
+{
+    /** @var list<AbstractWidget> */
+    private array $added = [];
+
+    public function add(AbstractWidget $widget): static
+    {
+        $this->added[] = $widget;
+
+        return parent::add($widget);
+    }
+
+    public function all(): array
+    {
+        return array_reverse($this->added);
     }
 }
