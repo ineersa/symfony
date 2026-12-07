@@ -211,8 +211,9 @@ final class Renderer implements WidgetRendererInterface
         $postRenderOverridden = $this->postRenderOverridden[$widget::class] ??= AbstractWidget::class !== new \ReflectionMethod($widget, 'postRender')->getDeclaringClass()->name;
         $prefix = null;
         if ($widget instanceof ContainerWidget) {
+            $childCount = \count($widget->all());
             [$lines, $prefix] = $this->renderContainer($widget, $styledContext, $resolvedStyle);
-            if (null !== $prefix && \count($widget->all()) !== $prefix->childCount) {
+            if (null !== $prefix && \count($widget->all()) !== $childCount) {
                 // A hook changed the children while they were laid out: their indices no longer name the skipped ones.
                 unset($this->skippedPrefixes[$widget]);
                 [$lines] = $this->renderContainer($widget, $styledContext, $resolvedStyle, skip: false);
@@ -460,9 +461,10 @@ final class Renderer implements WidgetRendererInterface
             unset($this->skippedPrefixes[$widget]);
             $prefix = null;
         }
-        $prefix ??= new SkippedPrefix($columns, $rows, $top, \count($widget->all()), $gap);
+        $prefix ??= new SkippedPrefix($columns, $rows, $top, $gap);
 
         $children = $widget->all();
+        $prefix->childCount = \count($children);
         while ($prefix->scanned < $lowest && $prefix->scanned < $prefix->childCount) {
             $child = $children[$prefix->scanned];
             if ($this->resolveStyle($child)->getHidden()) {

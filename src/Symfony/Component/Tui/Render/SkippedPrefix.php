@@ -29,6 +29,9 @@ final class SkippedPrefix
     /** Number of children accounted for, hidden and empty ones included. */
     public int $scanned = 0;
 
+    /** Number of children the container had when the prefix was last read. */
+    public int $childCount = 0;
+
     /** Rows the skipped children occupy, the gaps between them included. */
     public int $height = 0;
     public int $placedCount = 0;
@@ -43,7 +46,6 @@ final class SkippedPrefix
         public readonly int $columns,
         public readonly int $rows,
         public readonly int $top,
-        public readonly int $childCount,
         public readonly int $gap,
     ) {
         $this->regions = new RegionSummary($gap, true);

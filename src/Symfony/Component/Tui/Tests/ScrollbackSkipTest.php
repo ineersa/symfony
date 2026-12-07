@@ -198,6 +198,35 @@ class ScrollbackSkipTest extends TestCase
         $this->assertSame([1, 2], [$hook->renders, $hook->visits], 'a row in the scrollback is not visited');
     }
 
+    public function testRowsSkippedStaySkippedWhenAChildIsAdded()
+    {
+        [$tui, $screen, $list, $committed, $tail] = $this->createLongList(4);
+        $this->assertSame(self::SCREEN_4, $this->screens($screen));
+
+        $tail->setText("L1\nL2 changed");
+        $tui->requestRender();
+        $tui->processRender();
+        $this->assertSame([2, 2, 2], \array_slice(array_map(static fn (CountingTextWidget $widget): int => $widget->visits, $committed), 0, 3));
+        $this->forgetVisits($committed);
+
+        // A message is appended: the rows skipped before are still the same rows; the last committed message
+        // reaches the scrollback with this frame and is walked once more.
+        $list->add(new TextWidget('new'));
+        $tui->requestRender();
+        $tui->processRender();
+
+        $this->assertSame([0, 0, 0, 2], array_map(static fn (CountingTextWidget $widget): int => $widget->visits, $committed), 'a child added below does not bring the rows in the scrollback back into the walk');
+        $this->assertSame([['A0', 'B0', '', 'A1', 'B1', '', 'A2', 'B2', '', 'A3', 'B3'], ['L1', 'L2 changed', '', 'new']], $this->screens($screen));
+
+        $this->forgetVisits($committed);
+        $tail->setText("L1\nL2 changed again");
+        $tui->requestRender();
+        $tui->processRender();
+
+        $this->assertSame([0, 0, 0, 0], array_map(static fn (CountingTextWidget $widget): int => $widget->visits, $committed));
+        $this->assertSame([['A0', 'B0', '', 'A1', 'B1', '', 'A2', 'B2', '', 'A3', 'B3'], ['L1', 'L2 changed again', '', 'new']], $this->screens($screen));
+    }
+
     private function forgetVisits(array $widgets): void
     {
         array_map(static fn (CountingTextWidget $widget) => $widget->visits = $widget->renders = 0, $widgets);
