@@ -478,8 +478,9 @@ abstract class AbstractWidget
      * heavy work should be guarded by dirty checks.
      *
      * This is not a per-frame tick: when an ancestor's cached subtree is reused,
-     * this widget is not visited at all. Use {@see ScheduledTickTrait} for work
-     * that must run on every frame.
+     * this widget is not visited at all; nor is a child of a vertical container
+     * whose rows all reached the scrollback, on a frame that keeps them there.
+     * Use {@see ScheduledTickTrait} for work that must run on every frame.
      */
     public function beforeRender(): void
     {

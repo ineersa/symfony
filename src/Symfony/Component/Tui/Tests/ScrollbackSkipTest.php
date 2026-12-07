@@ -100,6 +100,55 @@ class ScrollbackSkipTest extends TestCase
         $this->assertSame([1, 1, 1, 1], array_map(static fn (CountingTextWidget $widget): int => $widget->renders, $committed));
     }
 
+    public function testRowsSkippedBeforeAFullRenderAreNotReusedAfterwards()
+    {
+        [$tui, $screen, , $committed, $tail] = $this->createLongList(4);
+        $this->forgetVisits([...$committed, $tail]);
+        $tail->setText("L1\nL2 changed");
+        $tui->requestRender();
+        $tui->processRender();
+        $this->assertSame([0, 0, 0], \array_slice(array_map(static fn (CountingTextWidget $widget): int => $widget->visits, $committed), 0, 3), 'the first three messages were skipped');
+
+        // A full render places every row again; the rows skipped before it are not the ones it placed.
+        $committed[0]->setText("A0 changed\nB0 changed\nC0 changed");
+        $tui->requestRender(true);
+        $tui->processRender();
+        $this->assertSame([['A0 changed', 'B0 changed', 'C0 changed', '', 'A1', 'B1', '', 'A2', 'B2', '', 'A3'], ['B3', '', 'L1', 'L2 changed']], $this->screens($screen));
+        $this->forgetVisits([...$committed, $tail]);
+
+        $tail->setText("L1\nL2 changed again");
+        $tui->requestRender();
+        $tui->processRender();
+        $this->assertSame([['A0 changed', 'B0 changed', 'C0 changed', '', 'A1', 'B1', '', 'A2', 'B2', '', 'A3'], ['B3', '', 'L1', 'L2 changed again']], $this->screens($screen));
+        $this->assertSame([0, 0, 0, 0], array_map(static fn (CountingTextWidget $widget): int => $widget->renders, $committed));
+        $this->assertSame([0, 0, 0, 2], array_map(static fn (CountingTextWidget $widget): int => $widget->visits, $committed), 'the rows the full render placed are skipped again');
+    }
+
+    public function testAContainerRenderedWithoutPlacementIsWalkedWithIt()
+    {
+        [$tui, $screen] = $this->createScreenTui(4);
+        $list = new ContainerWidget();
+        $list->setStyle(new Style(direction: Direction::Vertical, gap: 1));
+        $list->add((new CountingTextWidget("A0\nB0"))->finalize());
+        $nested = new ContainerWidget();
+        $nested->setStyle(new Style(direction: Direction::Vertical));
+        $nested->add($y = new CountingTextWidget('Y0'));
+        $nested->add($x = (new CountingTextWidget("X0\nX1"))->finalize());
+        $list->add($nested);
+        $list->add($tail = new CountingTextWidget("L1\nL2\nL3"));
+        $tui->add($list);
+        $tui->requestRender();
+        $tui->processRender();
+        $expected = [['A0', 'B0', '', 'Y0', 'X0', 'X1'], ['', 'L1', 'L2', 'L3']];
+        $this->assertSame($expected, $this->screens($screen));
+
+        // A flag of a row in the scrollback changed: its message is rendered again, first without placement.
+        $y->transient();
+        $tui->requestRender();
+        $tui->processRender();
+        $this->assertSame($expected, $this->screens($screen));
+    }
+
     public function testASkippedWidgetDoesNotRunItsBeforeRenderHook()
     {
         [$tui, $screen] = $this->createScreenTui(4);

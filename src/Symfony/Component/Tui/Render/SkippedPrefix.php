@@ -42,7 +42,7 @@ final class SkippedPrefix
         public readonly int $rows,
         public readonly int $top,
         public readonly int $childCount,
-        int $gap,
+        public readonly int $gap,
     ) {
         $this->regions = new RegionSummary($gap, true);
     }

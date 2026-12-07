@@ -21,6 +21,7 @@ use Symfony\Component\Tui\Style\StyleSheet;
 use Symfony\Component\Tui\Widget\AbstractWidget;
 use Symfony\Component\Tui\Widget\ContainerWidget;
 use Symfony\Component\Tui\Widget\Figlet\FontRegistry;
+use Symfony\Component\Tui\Widget\ParentInterface;
 use Symfony\Component\Tui\Widget\VerticallyExpandableInterface;
 
 /**
@@ -358,7 +359,9 @@ final class Renderer implements WidgetRendererInterface
             && $this->chromeApplier->isIdentity($resolvedStyle)
             ? $this->skipScrollbackRows($widget, $columns, $rows, $gap) : null;
         if (null === $prefix) {
-            // Every child is walked, so whatever changed since the last walk is seen now.
+            // Every child is walked: whatever changed since the last walk is seen now, and the rows
+            // captured by an earlier skip may not be the ones the walk just placed.
+            unset($this->skippedPrefixes[$widget]);
             $widget->takeLowestInvalidatedChild();
         }
 
@@ -452,8 +455,8 @@ final class Renderer implements WidgetRendererInterface
 
         $lowest = $widget->takeLowestInvalidatedChild();
         $prefix = $this->skippedPrefixes[$widget] ?? null;
-        if (null !== $prefix && ($prefix->columns !== $columns || $prefix->rows !== $rows || $prefix->top !== $top || $prefix->scanned > $lowest)) {
-            // The container moved, or one of the skipped children changed: walk them again before skipping any.
+        if (null !== $prefix && ($prefix->columns !== $columns || $prefix->rows !== $rows || $prefix->top !== $top || $prefix->gap !== $gap || $prefix->scanned > $lowest)) {
+            // The container moved or was restyled, or one of the skipped children changed: walk them again before skipping any.
             unset($this->skippedPrefixes[$widget]);
             $prefix = null;
         }
@@ -471,6 +474,10 @@ final class Renderer implements WidgetRendererInterface
             }
             $lines = $child->getRenderCache($columns, $rows);
             if (null === $lines || $lines !== ($this->regionCache[$child][0] ?? null)?->get()) {
+                break;
+            }
+            if ($child instanceof ParentInterface && $tracker->isUntracked($child)) {
+                // Rendered by a pass without placement: only the pass that follows finds where its children lie.
                 break;
             }
             $height = \count($lines);

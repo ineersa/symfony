@@ -75,6 +75,14 @@ final class PositionTracker
     }
 
     /**
+     * Whether the widget was last rendered without placement tracking.
+     */
+    public function isUntracked(AbstractWidget $widget): bool
+    {
+        return isset($this->untracked[$widget]);
+    }
+
+    /**
      * Reset the position stack for a new render pass.
      *
      * Previous widget positions are preserved so that cached subtrees
