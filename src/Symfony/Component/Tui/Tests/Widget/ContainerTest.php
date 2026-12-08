@@ -22,6 +22,7 @@ use Symfony\Component\Tui\Style\Direction;
 use Symfony\Component\Tui\Style\Padding;
 use Symfony\Component\Tui\Style\Style;
 use Symfony\Component\Tui\Style\StyleSheet;
+use Symfony\Component\Tui\Widget\AbstractWidget;
 use Symfony\Component\Tui\Widget\ContainerWidget;
 use Symfony\Component\Tui\Widget\TextWidget;
 
@@ -614,6 +615,28 @@ class ContainerTest extends TestCase
         $this->assertTrue($container->isVerticallyExpanded());
     }
 
+    public function testAContainerThatFiltersItsChildrenExpandsWithTheChildrenItLists()
+    {
+        $collapsible = new CollapsibleTestContainer();
+        $collapsible->add(new TextWidget('header'));
+        $collapsible->add($body = new ContainerWidget());
+        $body->add(new TextWidget('body'));
+        $body->expandVertically(true);
+        $root = new ContainerWidget();
+        $root->add($collapsible);
+        $root->add(new TextWidget('footer'));
+        $renderer = new Renderer();
+
+        $this->assertTrue($collapsible->isVerticallyExpanded());
+        $this->assertSame(['header', 'body', '', '', '', 'footer'], $renderer->renderFrame($root, 40, 6)->toArray());
+
+        // all() lists the header only from now on, though the body is still a child the container was given.
+        $collapsible->collapse();
+
+        $this->assertFalse($collapsible->isVerticallyExpanded());
+        $this->assertSame(['header', 'footer'], $renderer->renderFrame($root, 40, 6)->toArray());
+    }
+
     /**
      * @return string[]
      */
@@ -642,5 +665,35 @@ class BeforeRenderTestContainer extends ContainerWidget
         if (null !== $this->targetText) {
             $this->targetText->setText('updated by beforeRender');
         }
+    }
+}
+
+/**
+ * Test helper: a container that lists its first child only once collapsed, whatever it was given.
+ *
+ * @internal
+ */
+final class CollapsibleTestContainer extends ContainerWidget
+{
+    /** @var list<AbstractWidget> */
+    private array $added = [];
+    private bool $collapsed = false;
+
+    public function add(AbstractWidget $widget): static
+    {
+        $this->added[] = $widget;
+
+        return parent::add($widget);
+    }
+
+    public function collapse(): void
+    {
+        $this->collapsed = true;
+        $this->invalidate();
+    }
+
+    public function all(): array
+    {
+        return $this->collapsed ? \array_slice($this->added, 0, 1) : $this->added;
     }
 }

@@ -40,6 +40,8 @@ use Symfony\Component\Tui\Render\RenderContext;
  */
 class ContainerWidget extends AbstractWidget implements WidgetContainerInterface, VerticallyExpandableInterface
 {
+    /** @var array<class-string, bool> whether a class lists the children itself in all(); asked once per class */
+    private static array $listsItsChildren = [];
     /** @var AbstractWidget[] */
     private array $children = [];
     private bool $verticallyExpanded = false;
@@ -50,6 +52,8 @@ class ContainerWidget extends AbstractWidget implements WidgetContainerInterface
     private int $lowestInvalidatedChild = \PHP_INT_MAX;
     /** Counts the changes of the list of children: add(), remove() and clear(). */
     private int $childrenVersion = 0;
+    private int $listedRevision = -1;
+    private bool $listedExpansion = false;
 
     /**
      * @return $this
@@ -141,11 +145,32 @@ class ContainerWidget extends AbstractWidget implements WidgetContainerInterface
      * Returns true if explicitly set, or if any child needs to expand vertically, so that vertical
      * expansion propagates up from descendants. A child is asked when it joins and each time it
      * invalidates itself: a child that changes its answer has to do so, as expandVertically() does.
-     * That keeps the answer constant work, whatever the number of children.
+     * That keeps the answer constant work, whatever the number of children. A subclass that lists
+     * the children itself may leave some out: the children it lists are asked instead, once for
+     * each revision of the container.
      */
     public function isVerticallyExpanded(): bool
     {
-        return $this->verticallyExpanded || [] !== $this->expandedChildren;
+        if ($this->verticallyExpanded) {
+            return true;
+        }
+        if (self::$listsItsChildren[static::class] ??= self::class !== (new \ReflectionMethod(static::class, 'all'))->getDeclaringClass()->name) {
+            $revision = $this->getRenderRevision();
+            if ($this->listedRevision !== $revision) {
+                $this->listedRevision = $revision;
+                $this->listedExpansion = false;
+                foreach ($this->all() as $child) {
+                    if ($child instanceof VerticallyExpandableInterface && $child->isVerticallyExpanded()) {
+                        $this->listedExpansion = true;
+                        break;
+                    }
+                }
+            }
+
+            return $this->listedExpansion;
+        }
+
+        return [] !== $this->expandedChildren;
     }
 
     private function trackExpansion(AbstractWidget $child): void
