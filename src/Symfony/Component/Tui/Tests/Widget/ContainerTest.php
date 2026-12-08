@@ -637,6 +637,48 @@ class ContainerTest extends TestCase
         $this->assertSame(['header', 'footer'], $renderer->renderFrame($root, 40, 6)->toArray());
     }
 
+    public function testAContainerThatIndexesItsChildrenAfterCallingTheParentCollapsesWhenTheLastExpandingChildLeaves()
+    {
+        $root = $this->rootAround($indexed = new IndexingTestContainer(), $body = new ContainerWidget());
+        $renderer = new Renderer();
+        $this->assertSame(['body', '', '', '', '', 'footer'], $renderer->renderFrame($root, 40, 6)->toArray());
+
+        // parent::remove() invalidates the container before its own collection lost the child.
+        $indexed->remove($body);
+
+        $this->assertFalse($indexed->isVerticallyExpanded());
+        $this->assertSame(['footer'], $renderer->renderFrame($root, 40, 6)->toArray());
+    }
+
+    public function testAContainerThatIndexesItsChildrenAfterCallingTheParentExpandsWhenAChildJoinsExpanded()
+    {
+        $root = $this->rootAround($indexed = new IndexingTestContainer());
+        $renderer = new Renderer();
+        $this->assertSame(['footer'], $renderer->renderFrame($root, 40, 6)->toArray());
+
+        // parent::add() invalidates upward before the container's own collection holds the child.
+        $body = new ContainerWidget();
+        $body->add(new TextWidget('body'));
+        $body->expandVertically(true);
+        $indexed->add($body);
+
+        $this->assertTrue($indexed->isVerticallyExpanded());
+        $this->assertSame(['body', '', '', '', '', 'footer'], $renderer->renderFrame($root, 40, 6)->toArray());
+    }
+
+    public function testAContainerThatIndexesItsChildrenAfterCallingTheParentCollapsesWhenItIsCleared()
+    {
+        $root = $this->rootAround($indexed = new IndexingTestContainer(), $body = new ContainerWidget());
+        $renderer = new Renderer();
+        $this->assertSame(['body', '', '', '', '', 'footer'], $renderer->renderFrame($root, 40, 6)->toArray());
+
+        // parent::clear() invalidates upward before the container's own collection is empty.
+        $indexed->clear();
+
+        $this->assertFalse($indexed->isVerticallyExpanded());
+        $this->assertSame(['footer'], $renderer->renderFrame($root, 40, 6)->toArray());
+    }
+
     /**
      * @return string[]
      */
@@ -648,6 +690,23 @@ class ContainerTest extends TestCase
         $renderer = new Renderer();
 
         return $renderer->renderFrame($root, $columns, $rows)->toArray();
+    }
+
+    /**
+     * A root that is not expanded itself above a footer, around a container that fills the rows once a child expands.
+     */
+    private function rootAround(IndexingTestContainer $indexed, ?ContainerWidget $body = null): ContainerWidget
+    {
+        if (null !== $body) {
+            $body->add(new TextWidget('body'));
+            $body->expandVertically(true);
+            $indexed->add($body);
+        }
+        $root = new ContainerWidget();
+        $root->add($indexed);
+        $root->add(new TextWidget('footer'));
+
+        return $root;
     }
 }
 
@@ -695,5 +754,45 @@ final class CollapsibleTestContainer extends ContainerWidget
     public function all(): array
     {
         return $this->collapsed ? \array_slice($this->added, 0, 1) : $this->added;
+    }
+}
+
+/**
+ * Test helper: a container that keeps the children in a collection of its own, updated after the parent did its part.
+ *
+ * @internal
+ */
+final class IndexingTestContainer extends ContainerWidget
+{
+    /** @var array<int, AbstractWidget> */
+    private array $indexed = [];
+
+    public function add(AbstractWidget $widget): static
+    {
+        parent::add($widget);
+        $this->indexed[spl_object_id($widget)] = $widget;
+
+        return $this;
+    }
+
+    public function remove(AbstractWidget $widget): static
+    {
+        parent::remove($widget);
+        unset($this->indexed[spl_object_id($widget)]);
+
+        return $this;
+    }
+
+    public function clear(): static
+    {
+        parent::clear();
+        $this->indexed = [];
+
+        return $this;
+    }
+
+    public function all(): array
+    {
+        return array_values($this->indexed);
     }
 }

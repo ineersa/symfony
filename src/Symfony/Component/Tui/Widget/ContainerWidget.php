@@ -40,20 +40,16 @@ use Symfony\Component\Tui\Render\RenderContext;
  */
 class ContainerWidget extends AbstractWidget implements WidgetContainerInterface, VerticallyExpandableInterface
 {
-    /** @var array<class-string, bool> whether a class lists the children itself in all(); asked once per class */
-    private static array $listsItsChildren = [];
     /** @var AbstractWidget[] */
     private array $children = [];
     private bool $verticallyExpanded = false;
-    /** @var array<int, true> object id of each child that expands vertically */
-    private array $expandedChildren = [];
+    private ?bool $isVerticallyExpandedCache = null;
+    private int $isVerticallyExpandedRevision = -1;
     /** @var array<int, int> child object id => index in the list of children */
     private array $childIndexes = [];
     private int $lowestInvalidatedChild = \PHP_INT_MAX;
     /** Counts the changes of the list of children: add(), remove() and clear(). */
     private int $childrenVersion = 0;
-    private int $listedRevision = -1;
-    private bool $listedExpansion = false;
 
     /**
      * @return $this
@@ -63,7 +59,6 @@ class ContainerWidget extends AbstractWidget implements WidgetContainerInterface
         $this->childIndexes[spl_object_id($widget)] = \count($this->children);
         $this->children[] = $widget;
         $this->attachChild($widget);
-        $this->trackExpansion($widget);
         ++$this->childrenVersion;
         $this->invalidate();
 
@@ -79,10 +74,8 @@ class ContainerWidget extends AbstractWidget implements WidgetContainerInterface
             $this->detachChild($this->children[$index]);
             array_splice($this->children, $index, 1);
             $this->childIndexes = [];
-            $this->expandedChildren = [];
             foreach ($this->children as $i => $child) {
                 $this->childIndexes[spl_object_id($child)] = $i;
-                $this->trackExpansion($child);
             }
             $this->lowestInvalidatedChild = 0;
             ++$this->childrenVersion;
@@ -105,7 +98,6 @@ class ContainerWidget extends AbstractWidget implements WidgetContainerInterface
         if ($this->children) {
             $this->children = [];
             $this->childIndexes = [];
-            $this->expandedChildren = [];
             $this->lowestInvalidatedChild = 0;
             ++$this->childrenVersion;
             $this->invalidate();
@@ -142,45 +134,29 @@ class ContainerWidget extends AbstractWidget implements WidgetContainerInterface
     /**
      * Check if the container should fill available height.
      *
-     * Returns true if explicitly set, or if any child needs to expand vertically, so that vertical
-     * expansion propagates up from descendants. A child is asked when it joins and each time it
-     * invalidates itself: a child that changes its answer has to do so, as expandVertically() does.
-     * That keeps the answer constant work, whatever the number of children. A subclass that lists
-     * the children itself may leave some out: the children it lists are asked instead, once for
-     * each revision of the container.
+     * Returns true if explicitly set, or if any child needs to expand vertically.
+     * This allows vertical expansion to propagate up automatically from descendants.
      */
     public function isVerticallyExpanded(): bool
     {
+        $revision = $this->getRenderRevision();
+        if ($this->isVerticallyExpandedRevision === $revision) {
+            return $this->isVerticallyExpandedCache;
+        }
+
+        $this->isVerticallyExpandedRevision = $revision;
+
         if ($this->verticallyExpanded) {
-            return true;
+            return $this->isVerticallyExpandedCache = true;
         }
-        if (self::$listsItsChildren[static::class] ??= self::class !== (new \ReflectionMethod(static::class, 'all'))->getDeclaringClass()->name) {
-            $revision = $this->getRenderRevision();
-            if ($this->listedRevision !== $revision) {
-                $this->listedRevision = $revision;
-                $this->listedExpansion = false;
-                foreach ($this->all() as $child) {
-                    if ($child instanceof VerticallyExpandableInterface && $child->isVerticallyExpanded()) {
-                        $this->listedExpansion = true;
-                        break;
-                    }
-                }
+
+        foreach ($this->all() as $child) {
+            if ($child instanceof VerticallyExpandableInterface && $child->isVerticallyExpanded()) {
+                return $this->isVerticallyExpandedCache = true;
             }
-
-            return $this->listedExpansion;
         }
 
-        return [] !== $this->expandedChildren;
-    }
-
-    private function trackExpansion(AbstractWidget $child): void
-    {
-        $id = spl_object_id($child);
-        if ($child instanceof VerticallyExpandableInterface && $child->isVerticallyExpanded()) {
-            $this->expandedChildren[$id] = true;
-        } else {
-            unset($this->expandedChildren[$id]);
-        }
+        return $this->isVerticallyExpandedCache = false;
     }
 
     /**
@@ -208,8 +184,6 @@ class ContainerWidget extends AbstractWidget implements WidgetContainerInterface
 
     final protected function onChildInvalidated(AbstractWidget $child): void
     {
-        $this->trackExpansion($child);
-
         // A child the container does not list itself can sit anywhere.
         $this->lowestInvalidatedChild = min($this->lowestInvalidatedChild, $this->childIndexes[spl_object_id($child)] ?? 0);
 
