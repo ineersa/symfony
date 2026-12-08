@@ -259,19 +259,12 @@ abstract class AbstractWidget
         ++$this->renderRevision;
         $this->renderCacheLines = null;
 
-        if (null !== $this->parent) {
+        if ($this->parent instanceof ContainerWidget) {
+            // The container notes which child changed, to tell whether rows it skipped still hold.
             $this->parent->onChildInvalidated($this);
+        } elseif (null !== $this->parent) {
+            $this->parent->invalidate();
         }
-    }
-
-    /**
-     * A direct child was invalidated, so this widget changes too.
-     *
-     * @internal Called by invalidate()
-     */
-    protected function onChildInvalidated(self $child): void
-    {
-        $this->invalidate();
     }
 
     final public function getRenderRevision(): int

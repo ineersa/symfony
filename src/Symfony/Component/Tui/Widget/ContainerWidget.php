@@ -182,6 +182,12 @@ class ContainerWidget extends AbstractWidget implements WidgetContainerInterface
         return $this->childrenVersion;
     }
 
+    /**
+     * A direct child was invalidated, so the container changes too; it notes the lowest child that changed, which
+     * tells the Renderer whether rows it skipped still hold.
+     *
+     * @internal Called by invalidate()
+     */
     final protected function onChildInvalidated(AbstractWidget $child): void
     {
         // A child the container does not list itself can sit anywhere.
