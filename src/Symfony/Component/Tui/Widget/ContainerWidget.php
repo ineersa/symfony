@@ -48,6 +48,8 @@ class ContainerWidget extends AbstractWidget implements WidgetContainerInterface
     /** @var array<int, int> child object id => index in the list of children */
     private array $childIndexes = [];
     private int $lowestInvalidatedChild = \PHP_INT_MAX;
+    /** Counts the changes of the list of children: add(), remove() and clear(). */
+    private int $childrenVersion = 0;
 
     /**
      * @return $this
@@ -58,6 +60,7 @@ class ContainerWidget extends AbstractWidget implements WidgetContainerInterface
         $this->children[] = $widget;
         $this->attachChild($widget);
         $this->trackExpansion($widget);
+        ++$this->childrenVersion;
         $this->invalidate();
 
         return $this;
@@ -78,6 +81,7 @@ class ContainerWidget extends AbstractWidget implements WidgetContainerInterface
                 $this->trackExpansion($child);
             }
             $this->lowestInvalidatedChild = 0;
+            ++$this->childrenVersion;
             $this->invalidate();
         }
 
@@ -99,6 +103,7 @@ class ContainerWidget extends AbstractWidget implements WidgetContainerInterface
             $this->childIndexes = [];
             $this->expandedChildren = [];
             $this->lowestInvalidatedChild = 0;
+            ++$this->childrenVersion;
             $this->invalidate();
         }
 
@@ -164,6 +169,16 @@ class ContainerWidget extends AbstractWidget implements WidgetContainerInterface
         $this->lowestInvalidatedChild = \PHP_INT_MAX;
 
         return $lowest;
+    }
+
+    /**
+     * The number of times the list of children changed since the container was created.
+     *
+     * @internal Used by the Renderer to tell whether a hook changed the children while they were laid out
+     */
+    public function getChildrenVersion(): int
+    {
+        return $this->childrenVersion;
     }
 
     final protected function onChildInvalidated(AbstractWidget $child): void

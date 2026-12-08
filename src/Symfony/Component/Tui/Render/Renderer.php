@@ -214,11 +214,12 @@ final class Renderer implements WidgetRendererInterface
         $prefix = null;
         $childrenChanged = false;
         if ($widget instanceof ContainerWidget) {
-            $childCount = \count($widget->all());
+            $childrenVersion = $widget->getChildrenVersion();
             [$lines, $prefix] = $this->renderContainer($widget, $styledContext, $resolvedStyle);
-            if (null !== $prefix && \count($widget->all()) !== $childCount) {
-                // A hook changed the children while they were laid out. The frame keeps the children it started with,
-                // as any layout does; the prefix is dropped, since its indices no longer name the skipped children.
+            if (null !== $prefix && $widget->getChildrenVersion() !== $childrenVersion) {
+                // A hook changed the children while they were laid out: one may have gone and another have come, so
+                // their number alone does not tell. The frame keeps the children it started with, as any layout does;
+                // the prefix is dropped, since its indices no longer name the skipped children.
                 unset($this->skippedPrefixes[$widget]);
                 $childrenChanged = true;
             }

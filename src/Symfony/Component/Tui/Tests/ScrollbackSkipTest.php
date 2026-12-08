@@ -281,6 +281,31 @@ class ScrollbackSkipTest extends TestCase
         $this->assertSame([['A', 'B'], ['L1', 'L2 changed again', 'footer', 'N']], $this->screens($screen));
     }
 
+    public function testAChildKeepsItsRowsWhenAHookReplacesAnotherAndTheCountStays()
+    {
+        [$tui, $screen] = $this->createScreenTui(4);
+        $tui->add($hidden = (new TextWidget('hidden'))->setStyle(new Style(hidden: true)));
+        $tui->add((new TextWidget('A'))->finalize());
+        $tui->add((new TextWidget('B'))->finalize());
+        $tui->add($live = new HookedTextWidget("L1\nL2\nL3"));
+        $tui->requestRender();
+        $tui->processRender();
+        $this->assertSame([['A'], ['B', 'L1', 'L2', 'L3']], $this->screens($screen));
+
+        // The hook runs while the root lays out its skipped row and the rest again: a hidden child goes and
+        // another one comes, so the root still has four children and B sits one index lower than before.
+        $live->hook = static function (TextWidget $widget) use ($tui, $hidden): void {
+            $tui->remove($hidden);
+            $tui->add((new TextWidget('hidden too'))->setStyle(new Style(hidden: true)));
+            $widget->setText("L1\nL2\nL3\nL4");
+        };
+        $live->setText("L1\nL2\nL3 changed");
+        $tui->requestRender();
+        $tui->processRender();
+
+        $this->assertSame([['A', 'B'], ['L1', 'L2', 'L3', 'L4']], $this->screens($screen));
+    }
+
     public function testAnAlignedAncestorDoesNotShiftTheRowsSkippedWithTheirGaps()
     {
         [$tui, $screen] = $this->createScreenTui(4);
