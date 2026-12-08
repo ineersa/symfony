@@ -212,13 +212,15 @@ final class Renderer implements WidgetRendererInterface
         // do not override it, since only then do the lines need materializing
         $postRenderOverridden = $this->postRenderOverridden[$widget::class] ??= AbstractWidget::class !== new \ReflectionMethod($widget, 'postRender')->getDeclaringClass()->name;
         $prefix = null;
+        $childrenChanged = false;
         if ($widget instanceof ContainerWidget) {
             $childCount = \count($widget->all());
             [$lines, $prefix] = $this->renderContainer($widget, $styledContext, $resolvedStyle);
             if (null !== $prefix && \count($widget->all()) !== $childCount) {
-                // A hook changed the children while they were laid out: their indices no longer name the skipped ones.
+                // A hook changed the children while they were laid out. The frame keeps the children it started with,
+                // as any layout does; the prefix is dropped, since its indices no longer name the skipped children.
                 unset($this->skippedPrefixes[$widget]);
-                [$lines, $prefix] = $this->renderContainer($widget, $styledContext, $resolvedStyle, skip: false);
+                $childrenChanged = true;
             }
         } else {
             $innerContext = $this->chromeApplier->computeInnerContext($styledContext, $resolvedStyle);
@@ -233,13 +235,13 @@ final class Renderer implements WidgetRendererInterface
         $widget->setRenderCache($lines, $cacheColumns, $cacheRows);
         $this->positionTracker->markRendered($widget);
         if ($this->committedRegions) {
-            $this->cacheRegions($widget, $lines, $prefix);
+            $this->cacheRegions($widget, $lines, $prefix, $childrenChanged);
         }
 
         return $lines;
     }
 
-    private function cacheRegions(AbstractWidget $widget, LineBufferInterface $lines, ?SkippedPrefix $prefix): void
+    private function cacheRegions(AbstractWidget $widget, LineBufferInterface $lines, ?SkippedPrefix $prefix, bool $childrenChanged = false): void
     {
         $height = \count($lines);
         $committed = 0;
@@ -250,11 +252,31 @@ final class Renderer implements WidgetRendererInterface
             [$origin] = $this->positionTracker->currentOffset();
             $style = $this->resolveStyle($widget);
             $vertical = Direction::Vertical === ($style->getDirection() ?? Direction::Vertical);
-            // Children skipped above the scrollback keep the placement and the regions of their last walk.
-            $regions = null !== $prefix ? clone $prefix->regions : new RegionSummary($style->getGap() ?? 0, $vertical);
-            $skipped = null !== $prefix ? $prefix->scanned : 0;
+            $regions = new RegionSummary($gap = $style->getGap() ?? 0, $vertical);
+            $skipped = 0;
             // A container may key the children it lists: what counts here is their position.
             $children = array_values($widget->all());
+            if (null !== $prefix) {
+                if ($childrenChanged) {
+                    // A hook changed the children while they were laid out: the skipped ones are then known by object only.
+                    $listed = [];
+                    foreach ($children as $child) {
+                        $listed[spl_object_id($child)] = true;
+                    }
+                    $folded = [];
+                    foreach ($prefix->placed as [$child, $offset, $childRows, $childCommitted, $childTransient]) {
+                        if (isset($listed[spl_object_id($child)])) {
+                            $regions->fold($child, $offset, $childRows, $childCommitted, $childTransient);
+                            $folded[spl_object_id($child)] = true;
+                        }
+                    }
+                    $children = array_values(array_filter($children, static fn (AbstractWidget $child): bool => !isset($folded[spl_object_id($child)])));
+                } else {
+                    // Children skipped above the scrollback keep the placement and the regions of their last walk.
+                    $regions = clone $prefix->regions;
+                    $skipped = $prefix->scanned;
+                }
+            }
             for ($index = $skipped, $count = \count($children); $index < $count; ++$index) {
                 $child = $children[$index];
                 if (!$this->positionTracker->wasPlaced($child) || null === $rect = $this->positionTracker->getWidgetRect($child)) {
@@ -505,6 +527,7 @@ final class Renderer implements WidgetRendererInterface
             }
             [, $childCommitted, $childTransient] = $this->regionCache[$child];
             $prefix->regions->fold($child, $offset, $height, $childCommitted, $childTransient);
+            $prefix->placed[] = [$child, $offset, $height, $childCommitted, $childTransient];
             if ($prefix->placedCount > 0 && $gap > 0) {
                 // As wide as a laid out gap, so that an aligned ancestor leaves these rows alone too.
                 $prefix->parts[] = new ArrayLineBuffer(array_fill(0, $gap, str_repeat(' ', $gapWidth = max(1, $columns))));

@@ -42,6 +42,12 @@ final class SkippedPrefix
     /** @var list<LineBufferInterface> lines of each skipped child, with the gap that precedes it */
     public array $parts = [];
 
+    /**
+     * @var list<array{AbstractWidget, int, int, int, list<array{int, int}>}> each skipped child that has rows:
+     *                                                                        the child, its first row, its row count, its committed rows and its transient rows
+     */
+    public array $placed = [];
+
     public function __construct(
         public readonly int $columns,
         public readonly int $rows,
