@@ -252,30 +252,32 @@ final class Renderer implements WidgetRendererInterface
             [$origin] = $this->positionTracker->currentOffset();
             $style = $this->resolveStyle($widget);
             $vertical = Direction::Vertical === ($style->getDirection() ?? Direction::Vertical);
-            $regions = new RegionSummary($gap = $style->getGap() ?? 0, $vertical);
-            $skipped = 0;
+            $gap = $style->getGap() ?? 0;
             // A container may key the children it lists: what counts here is their position.
             $children = array_values($widget->all());
-            if (null !== $prefix) {
-                if ($childrenChanged) {
-                    // A hook changed the children while they were laid out: the skipped ones are then known by object only.
-                    $listed = [];
-                    foreach ($children as $child) {
-                        $listed[spl_object_id($child)] = true;
-                    }
-                    $folded = [];
-                    foreach ($prefix->placed as [$child, $offset, $childRows, $childCommitted, $childTransient]) {
-                        if (isset($listed[spl_object_id($child)])) {
-                            $regions->fold($child, $offset, $childRows, $childCommitted, $childTransient);
-                            $folded[spl_object_id($child)] = true;
-                        }
-                    }
-                    $children = array_values(array_filter($children, static fn (AbstractWidget $child): bool => !isset($folded[spl_object_id($child)])));
-                } else {
-                    // Children skipped above the scrollback keep the placement and the regions of their last walk.
-                    $regions = clone $prefix->regions;
-                    $skipped = $prefix->scanned;
+            if (null !== $prefix && $childrenChanged) {
+                // A hook changed the children while they were laid out: the skipped ones are then known by object only.
+                $regions = new RegionSummary($gap, $vertical);
+                $skipped = 0;
+                $listed = [];
+                foreach ($children as $child) {
+                    $listed[spl_object_id($child)] = true;
                 }
+                $folded = [];
+                foreach ($prefix->placed as [$child, $offset, $childRows, $childCommitted, $childTransient]) {
+                    if (isset($listed[spl_object_id($child)])) {
+                        $regions->fold($child, $offset, $childRows, $childCommitted, $childTransient);
+                        $folded[spl_object_id($child)] = true;
+                    }
+                }
+                $children = array_values(array_filter($children, static fn (AbstractWidget $child): bool => !isset($folded[spl_object_id($child)])));
+            } elseif (null !== $prefix) {
+                // Children skipped above the scrollback keep the placement and the regions of their last walk.
+                $regions = clone $prefix->regions;
+                $skipped = $prefix->scanned;
+            } else {
+                $regions = new RegionSummary($gap, $vertical);
+                $skipped = 0;
             }
             for ($index = $skipped, $count = \count($children); $index < $count; ++$index) {
                 $child = $children[$index];
