@@ -1475,6 +1475,82 @@ class TuiTest extends TestCase
         $this->assertSame(['', 'T1', '', 'T2', '', 'T3', '', 'T4', '', 'T5'], array_map('rtrim', [...$screen->getScrollback(), ...$screen->getLines()]));
     }
 
+    public static function styleSheetAddedBeforeTheFirstFrameProvider(): iterable
+    {
+        yield 'before start' => [static function (Tui $tui, StyleSheet $styleSheet): void {
+            $tui->addStyleSheet($styleSheet);
+            $tui->start();
+        }];
+
+        yield 'after start' => [static function (Tui $tui, StyleSheet $styleSheet): void {
+            $tui->start();
+            $tui->addStyleSheet($styleSheet);
+        }];
+    }
+
+    #[DataProvider('styleSheetAddedBeforeTheFirstFrameProvider')]
+    public function testAddingAStyleSheetBeforeTheFirstFrameKeepsTheUserScrollback(\Closure $addStyleSheet)
+    {
+        [$tui, $screen, $written] = $this->createSeededTui();
+        foreach (['T1', 'T2', 'T3', 'T4', 'T5'] as $text) {
+            $tui->add((new TextWidget($text))->addStyleClass('message')->finalize());
+        }
+        $addStyleSheet($tui, new StyleSheet(['.message' => new Style()->withPadding([1, 0, 0, 0])]));
+        $tui->processRender();
+
+        $this->assertStringNotContainsString("\x1b[3J", $written(), 'The styles of the first frame are applied without clearing the user scrollback.');
+        $this->assertSame(['user 1', 'user 2', '', 'T1', '', 'T2', '', 'T3'], array_map('rtrim', $screen->getScrollback()));
+        $this->assertSame(['', 'T4', '', 'T5'], array_map('rtrim', $screen->getLines()));
+    }
+
+    public function testAForcedRenderBeforeTheFirstFrameStillClearsTheUserScrollback()
+    {
+        [$tui, $screen, $written] = $this->createSeededTui();
+        foreach (['T1', 'T2', 'T3', 'T4', 'T5'] as $text) {
+            $tui->add((new TextWidget($text))->addStyleClass('message')->finalize());
+        }
+        $tui->requestRender(true);
+        $tui->start();
+        $tui->processRender();
+
+        $this->assertStringContainsString("\x1b[3J", $written(), 'An explicit full render replays the frame from the origin.');
+        $this->assertSame(['T1'], array_map('rtrim', $screen->getScrollback()));
+        $this->assertSame(['T2', 'T3', 'T4', 'T5'], array_map('rtrim', $screen->getLines()));
+    }
+
+    public function testAddingAStyleSheetAfterARestartStillReplaysTheCommittedRows()
+    {
+        [$tui, $screen] = $this->createSeededTui();
+        foreach (['T1', 'T2', 'T3', 'T4', 'T5'] as $text) {
+            $tui->add((new TextWidget($text))->addStyleClass('message')->finalize());
+        }
+        $tui->start();
+        $tui->processRender();
+        $tui->stop();
+
+        $tui->addStyleSheet(new StyleSheet(['.message' => new Style()->withPadding([1, 0, 0, 0])]));
+        $tui->start();
+        $tui->processRender();
+
+        $this->assertSame(['', 'T1', '', 'T2', '', 'T3'], array_map('rtrim', $screen->getScrollback()));
+        $this->assertSame(['', 'T4', '', 'T5'], array_map('rtrim', $screen->getLines()));
+    }
+
+    public function testAddingAStyleSheetBeforeTheFirstFrameKeepsTheUserScrollbackWithoutCommittedRegions()
+    {
+        [$tui, $screen, $written] = $this->createSeededTui(false);
+        foreach (['T1', 'T2', 'T3', 'T4', 'T5'] as $text) {
+            $tui->add((new TextWidget($text))->addStyleClass('message'));
+        }
+        $tui->addStyleSheet(new StyleSheet(['.message' => new Style()->withBold()]));
+        $tui->start();
+        $tui->processRender();
+
+        $this->assertStringNotContainsString("\x1b[3J", $written());
+        $this->assertSame(['user 1', 'user 2', 'T1'], \array_slice(array_map('rtrim', $screen->getScrollback()), 0, 3));
+        $this->assertSame(['T2', 'T3', 'T4', 'T5'], array_map('rtrim', $screen->getLines()));
+    }
+
     public function testStopWithAFullRepaintPendingIgnoresRowsRetainedToEraseThePopup()
     {
         [$tui, $screen] = $this->createScreenTui(4);
@@ -2378,5 +2454,30 @@ class TuiTest extends TestCase
 
             return $written;
         }];
+    }
+
+    /**
+     * A committed-regions Tui on a 40x4 non-virtual terminal that stands in for a shell: the rows "user 1" to "user 5"
+     * were printed before the TUI, "user 1" and "user 2" already reached the scrollback and the cursor sits on the first row.
+     * The Tui is not started; the returned closure returns the bytes written so far.
+     *
+     * @return array{Tui, ScreenBuffer, callable(): string}
+     */
+    private function createSeededTui(bool $committedRegions = true): array
+    {
+        $screen = new ScreenBuffer(40, 4);
+        $screen->write("user 1\r\nuser 2\r\nuser 3\r\nuser 4\r\nuser 5\r\n\x1b[H");
+        $written = '';
+        $terminal = $this->createStub(TerminalInterface::class);
+        $terminal->method('getEventDispatcher')->willReturn(new EventDispatcher());
+        $terminal->method('getColumns')->willReturn(40);
+        $terminal->method('getRows')->willReturn(4);
+        $terminal->method('isVirtual')->willReturn(false);
+        $terminal->method('write')->willReturnCallback(static function (string $data) use (&$written, $screen): void {
+            $written .= $data;
+            $screen->write($data);
+        });
+
+        return [new Tui(null, $terminal, null, null, null, null, $committedRegions), $screen, static function () use (&$written): string { return $written; }];
     }
 }

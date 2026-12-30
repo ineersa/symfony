@@ -127,6 +127,14 @@ final class ScreenWriter
         return $row < $this->committedLineCount ? $row - $this->scrollbackLineCount : $row + $this->liveRowOffset;
     }
 
+    /**
+     * Number of leading lines whose current content already reached the scrollback.
+     */
+    public function getScrollbackLineCount(): int
+    {
+        return $this->scrollbackLineCount;
+    }
+
     public function writeFrame(LineBufferInterface $lines, int $committedLineCount = 0, int $transientRowCount = 0): void
     {
         if ($this->committedRegions) {

@@ -205,8 +205,10 @@ class Tui implements RenderRequestorInterface, TickRuntimeInterface
     {
         $this->renderer->addStyleSheet($styleSheet);
         $this->widgetTree->refreshStyles();
-        // The new styles can change committed rows, which only a full render writes again
-        $this->requestRender($this->renderer->isCommittedRegionsEnabled());
+        // The new styles can change committed rows, which only a full render writes again. Before any
+        // committed row reached the scrollback there is nothing to replay, and the full render would
+        // clear the scrollback the user had before the first frame.
+        $this->requestRender($this->renderer->isCommittedRegionsEnabled() && 0 !== $this->screenWriter->getScrollbackLineCount());
 
         return $this;
     }
