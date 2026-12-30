@@ -812,6 +812,106 @@ class ContainerTest extends TestCase
         $hooked->expandVertically(true);
         $this->assertTrue($container->isVerticallyExpanded());
         $tree->detach($container);
+
+        $ownerA = (new ContainerWidget())->add($sharedTree = new ContainerWidget());
+        $tui->add($ownerB = new ContainerWidget());
+        $ownerB->add($sharedTree);
+        $this->assertFalse($ownerB->isVerticallyExpanded());
+        $tui->add($ownerA);
+        $sharedTree->expandVertically(true);
+        $ownerB->add(new TextWidget('tail'));
+        $this->assertTrue($ownerB->isVerticallyExpanded());
+
+        $reparentTarget = new ContainerWidget();
+        $reparentSource = (new ContainerWidget())->add($hooked);
+        $hooked->expandVertically(false);
+        $hooked->callback = static function () use ($reparentTarget, $hooked): void {
+            $hooked->callback = null;
+            $reparentTarget->add($hooked);
+            $reparentTarget->isVerticallyExpanded();
+        };
+        $tui->add($reparentSource);
+        $reparentSource->remove($hooked);
+        $hooked->expandVertically(true);
+        $reparentTarget->add(new TextWidget('tail'));
+        $this->assertTrue($reparentTarget->isVerticallyExpanded());
+
+        $mutated = new ContainerWidget();
+        $siblings = [];
+        for ($i = 0; $i < 17; ++$i) {
+            $mutated->add($siblings[] = new TextWidget('s'.$i));
+        }
+        $hooked->expandVertically(false);
+        $hooked->callback = static function () use ($mutated, $siblings, $hooked): void {
+            $hooked->callback = null;
+            $mutated->remove($siblings[0]);
+            $mutated->add($hooked);
+            $mutated->isVerticallyExpanded();
+        };
+        $mutated->add($hooked);
+        $tui->add($mutated);
+        $this->assertFalse($mutated->isVerticallyExpanded());
+        $mutated->remove($hooked);
+        $this->assertCount(17, $mutated->all());
+        $mutated->remove($hooked);
+        $this->assertSame(\array_slice($siblings, 1), $mutated->all());
+    }
+
+    public function testClonedAndUnserializedContainersResetExpansionState()
+    {
+        $original = (new ContainerWidget())->add($child = new ContainerWidget());
+        $this->assertFalse($original->isVerticallyExpanded());
+        $cloned = clone $original;
+        $child->expandVertically(true);
+        $cloned->add(new TextWidget('tail'));
+        $this->assertTrue($cloned->isVerticallyExpanded());
+
+        $expanded = (new ContainerWidget())->add($expandedChild = (new ContainerWidget())->expandVertically(true));
+        $this->assertTrue($expanded->isVerticallyExpanded());
+        $clonedExpanded = clone $expanded;
+        $expandedChild->expandVertically(false);
+        $clonedExpanded->add(new TextWidget('tail'));
+        $this->assertFalse($clonedExpanded->isVerticallyExpanded());
+
+        $chainedChild = new ContainerWidget();
+        $first = (new ContainerWidget())->add($chainedChild);
+        $this->assertFalse($first->isVerticallyExpanded());
+        $second = clone $first;
+        $first->remove($chainedChild);
+        unset($first);
+        $third = clone $second;
+        $chainedChild->expandVertically(true);
+        $third->add(new TextWidget('tail'));
+        $this->assertTrue($third->isVerticallyExpanded());
+
+        $largeChild = new ContainerWidget();
+        $large = (new ContainerWidget())->add($largeChild);
+        for ($i = 0; $i < 20; ++$i) {
+            $large->add(new TextWidget('row '.$i));
+        }
+        $this->assertFalse($large->isVerticallyExpanded());
+        $largeClone = clone $large;
+        $large->remove($largeChild);
+        unset($large);
+        $largeSecondClone = clone $largeClone;
+        $largeChild->expandVertically(true);
+        $largeSecondClone->add(new TextWidget('tail'));
+        $this->assertTrue($largeSecondClone->isVerticallyExpanded());
+
+        $list = new ContainerWidget();
+        for ($i = 0; $i < 20; ++$i) {
+            $list->add(new ContainerWidget());
+        }
+        $this->assertFalse($list->isVerticallyExpanded());
+        $copy = unserialize(serialize($list));
+        $children = $copy->all();
+        $copy->remove($children[19]);
+        $this->assertCount(19, $copy->all());
+        $this->assertSame(\array_slice($children, 0, 19), $copy->all());
+        $children[0]->expandVertically(true);
+        $this->assertTrue($copy->isVerticallyExpanded());
+        $children[0]->expandVertically(false);
+        $this->assertFalse($copy->isVerticallyExpanded());
     }
 
     /**

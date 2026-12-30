@@ -44,14 +44,12 @@ class ContainerWidget extends AbstractWidget implements WidgetContainerInterface
 
     /** @var AbstractWidget[] */
     private array $children = [];
-    /** @var array<int, int>|null Object id of each child mapped to the index of its first occurrence, built lazily */
-    private ?array $childIndexes = null;
     private bool $verticallyExpanded = false;
     private ?bool $isVerticallyExpandedCache = null;
     private int $isVerticallyExpandedRevision = -1;
-    // Children before $checked answered false, or the last of them true ($found), and have not changed since
-    private int $checked = 0;
-    private bool $found = false;
+    /** @var \WeakMap<self, object{checked: int, found: bool, indexes: array<int, int>}>|null Large-container expansion prefix and child-index state, keyed by object identity so clones and unserialized copies never inherit it */
+    private static ?\WeakMap $expansionState = null;
+    private static int $invalidationCount = 0;
     /** @var array<class-string, bool> */
     private static array $nativeAll = [];
     /** @var array<class-string, bool> */
@@ -65,8 +63,8 @@ class ContainerWidget extends AbstractWidget implements WidgetContainerInterface
         $index = \count($this->children);
         $this->children[] = $widget;
         // Register before attachChild(), which invalidates the child and notifies this container
-        if (null !== $this->childIndexes) {
-            $this->childIndexes[spl_object_id($widget)] ??= $index;
+        if (null !== self::$expansionState && null !== ($state = self::$expansionState[$this] ?? null)) {
+            $state->indexes[spl_object_id($widget)] ??= $index;
         }
         $this->attachChild($widget);
         $this->invalidate();
@@ -79,8 +77,8 @@ class ContainerWidget extends AbstractWidget implements WidgetContainerInterface
      */
     public function remove(AbstractWidget $widget): static
     {
-        if (null !== $this->childIndexes) {
-            $index = $this->childIndexes[spl_object_id($widget)] ?? null;
+        if (null !== self::$expansionState && null !== ($state = self::$expansionState[$this] ?? null)) {
+            $index = $state->indexes[spl_object_id($widget)] ?? null;
         } else {
             $found = array_search($widget, $this->children, true);
             $index = false === $found ? null : $found;
@@ -90,18 +88,21 @@ class ContainerWidget extends AbstractWidget implements WidgetContainerInterface
             return $this;
         }
 
+        $revision = $this->getRenderRevision();
         $this->detachChild($widget);
         $this->rewindExpansionTo($index);
-        if ($index === \count($this->children) - 1) {
+        if ($revision === $this->getRenderRevision() && $index === \count($this->children) - 1) {
             array_pop($this->children);
-            if (null !== $this->childIndexes) {
-                unset($this->childIndexes[spl_object_id($widget)]);
+            if (null !== self::$expansionState && null !== ($state = self::$expansionState[$this] ?? null)) {
+                unset($state->indexes[spl_object_id($widget)]);
             } else {
-                $this->maybeBuildChildIndexes();
+                $this->maybeBuildExpansionState(0, false);
             }
         } else {
             array_splice($this->children, $index, 1);
-            $this->childIndexes = null;
+            if (null !== self::$expansionState) {
+                unset(self::$expansionState[$this]);
+            }
         }
         $this->invalidate();
 
@@ -119,15 +120,16 @@ class ContainerWidget extends AbstractWidget implements WidgetContainerInterface
             return $this;
         }
 
-        $this->checked = 0;
-        $this->found = false;
+        if (null !== self::$expansionState) {
+            unset(self::$expansionState[$this]);
+        }
         foreach ($this->children as $child) {
             $this->detachChild($child);
         }
         $this->children = [];
-        $this->childIndexes = null;
-        $this->checked = 0;
-        $this->found = false;
+        if (null !== self::$expansionState) {
+            unset(self::$expansionState[$this]);
+        }
         $this->invalidate();
 
         return $this;
@@ -173,12 +175,14 @@ class ContainerWidget extends AbstractWidget implements WidgetContainerInterface
 
         $this->isVerticallyExpandedRevision = $revision;
 
-        if ($this->verticallyExpanded || $this->found) {
+        $state = null !== self::$expansionState ? (self::$expansionState[$this] ?? null) : null;
+        if ($this->verticallyExpanded || ($state?->found ?? false)) {
             return $this->isVerticallyExpandedCache = true;
         }
 
-        if (!(self::$nativeAll[static::class] ??= self::class === (new \ReflectionMethod($this, 'all'))->getDeclaringClass()->name)) {
-            foreach ($this->all() as $child) {
+        $nativeAll = self::$nativeAll[static::class] ??= self::class === (new \ReflectionMethod($this, 'all'))->getDeclaringClass()->name;
+        if (!$nativeAll || (null === $state && \count($this->children) <= self::INDEX_THRESHOLD)) {
+            foreach ($nativeAll ? $this->children : $this->all() as $child) {
                 if ($child instanceof VerticallyExpandableInterface && $child->isVerticallyExpanded()) {
                     return $this->isVerticallyExpandedCache = true;
                 }
@@ -189,26 +193,35 @@ class ContainerWidget extends AbstractWidget implements WidgetContainerInterface
 
         // Snapshot children via copy-on-write so mid-query mutations cannot corrupt iteration
         $children = $this->children;
+        $invalidation = self::$invalidationCount;
+        $checked = $state->checked ?? 0;
+        $found = false;
         $record = true;
         $expands = false;
-        for ($i = $this->checked, $n = \count($children); $i < $n; ++$i) {
+        for ($i = $checked, $n = \count($children); $i < $n; ++$i) {
             $child = $children[$i];
             $expandable = $child instanceof VerticallyExpandableInterface;
             $expands = $expandable && $child->isVerticallyExpanded();
             // Stop recording if the child may change without invalidating $this, no longer belongs to $this, or mutated $this mid-query
-            $record = $record && $i === $this->checked && $revision === $this->getRenderRevision() && $child->getParent() === $this
+            $record = $record && $invalidation === self::$invalidationCount && $revision === $this->getRenderRevision() && $child->getParent() === $this
                 && (!$expandable || (self::$nativeExpansion[$child::class] ??= self::class === (new \ReflectionMethod($child, 'isVerticallyExpanded'))->getDeclaringClass()->name));
             if ($record) {
-                $this->checked = $i + 1;
-                $this->found = $expands;
+                $checked = $i + 1;
+                $found = $expands;
             }
             if ($expands) {
                 break;
             }
         }
 
-        if ($this->checked > 0) {
-            $this->maybeBuildChildIndexes();
+        if ($invalidation === self::$invalidationCount && $revision === $this->getRenderRevision()) {
+            if (null !== $state) {
+                $state->checked = $checked;
+                $state->found = $found;
+            } elseif ($checked > self::INDEX_THRESHOLD && 2 * $checked >= $n) {
+                // Only index once at least half the list was already scanned so index construction stays O(checked)
+                $this->maybeBuildExpansionState($checked, $found);
+            }
         }
 
         return $this->isVerticallyExpandedCache = $expands;
@@ -236,25 +249,16 @@ class ContainerWidget extends AbstractWidget implements WidgetContainerInterface
      */
     final protected function childInvalidated(AbstractWidget $child): void
     {
-        if (0 === $this->checked) {
+        ++self::$invalidationCount;
+        if (null === self::$expansionState || null === ($state = self::$expansionState[$this] ?? null) || 0 === $state->checked) {
             return;
         }
 
-        if (null !== $this->childIndexes) {
-            $this->rewindExpansionTo($this->childIndexes[spl_object_id($child)] ?? 0);
-
-            return;
+        $index = $state->indexes[spl_object_id($child)] ?? 0;
+        if ($index < $state->checked) {
+            $state->checked = $index;
+            $state->found = false;
         }
-
-        if (\count($this->children) > self::INDEX_THRESHOLD) {
-            // Avoid linear scans on large unindexed lists (such as after a middle splice or batch append)
-            $this->rewindExpansionTo(0);
-
-            return;
-        }
-
-        $index = array_search($child, $this->children, true);
-        $this->rewindExpansionTo(false === $index ? 0 : $index);
     }
 
     /**
@@ -264,15 +268,16 @@ class ContainerWidget extends AbstractWidget implements WidgetContainerInterface
      */
     final protected function rewindExpansionTo(int $index): void
     {
-        if ($index < $this->checked) {
-            $this->checked = $index;
-            $this->found = false;
+        ++self::$invalidationCount;
+        if (null !== self::$expansionState && null !== ($state = self::$expansionState[$this] ?? null) && $index < $state->checked) {
+            $state->checked = $index;
+            $state->found = false;
         }
     }
 
-    private function maybeBuildChildIndexes(): void
+    private function maybeBuildExpansionState(int $checked, bool $found): void
     {
-        if (null !== $this->childIndexes || \count($this->children) <= self::INDEX_THRESHOLD) {
+        if (isset(self::$expansionState[$this]) || \count($this->children) <= self::INDEX_THRESHOLD) {
             return;
         }
 
@@ -281,6 +286,7 @@ class ContainerWidget extends AbstractWidget implements WidgetContainerInterface
             $indexes[spl_object_id($child)] ??= $i;
         }
 
-        $this->childIndexes = $indexes;
+        self::$expansionState ??= new \WeakMap();
+        self::$expansionState[$this] = (object) ['checked' => $checked, 'found' => $found, 'indexes' => $indexes];
     }
 }

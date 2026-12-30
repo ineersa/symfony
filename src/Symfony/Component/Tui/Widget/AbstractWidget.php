@@ -334,8 +334,14 @@ abstract class AbstractWidget
      */
     final public function attach(?self $parent, WidgetContext $context): void
     {
+        $previousParent = $this->parent;
         $this->parent = $parent;
         $this->context = $context;
+
+        if ($previousParent instanceof ContainerWidget && $previousParent !== $parent) {
+            // The widget is leaving its previous container without remove() and still keeps its place there
+            $previousParent->childInvalidated($this);
+        }
 
         if ($this instanceof ParentInterface) {
             // detach() unlinked the descendants from their parents, so their changes since then did not invalidate this widget
@@ -374,15 +380,19 @@ abstract class AbstractWidget
         // dropping them silently unhooks the callbacks a caller registered
         // on a widget it still holds and may add back. Releasing one is the
         // caller's call to make, through off().
-        $parent = $this->parent;
+        $previousParent = $this->parent;
         $this->onDetach();
+        $parent = $this->parent;
         $this->parent = null;
         $this->context = null;
 
         if ($this instanceof ContainerWidget) {
             $this->rewindExpansionTo(0);
         }
-        if ($parent instanceof ContainerWidget) {
+        if ($previousParent instanceof ContainerWidget) {
+            $previousParent->childInvalidated($this);
+        }
+        if ($parent instanceof ContainerWidget && $parent !== $previousParent) {
             $parent->childInvalidated($this);
         }
     }
