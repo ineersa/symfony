@@ -369,7 +369,8 @@ final class ScreenWriter
                 }
             }
             $buffer .= $this->moveToRow($rows - 1).str_repeat("\r\n", $chunk);
-            $screen = array_pad(\array_slice($screen, $chunk), $rows, '');
+            // Rows scrolled in are unknown until painted: a blank line must still erase what scrolling brought into view.
+            $screen = \array_slice($screen, $chunk);
             $this->scrollbackLineCount += $chunk;
         }
 

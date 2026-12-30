@@ -1551,6 +1551,28 @@ class TuiTest extends TestCase
         $this->assertSame(['T2', 'T3', 'T4', 'T5'], array_map('rtrim', $screen->getLines()));
     }
 
+    public static function firstFrameWithAStyleSheetProvider(): iterable
+    {
+        yield 'without a style sheet' => [null];
+        // A style that pads lines would hide the stale row: the padded blank line never equals the model's blank.
+        yield 'with a style sheet' => [new StyleSheet(['.message' => new Style()->withMaxColumns(20)])];
+    }
+
+    #[DataProvider('firstFrameWithAStyleSheetProvider')]
+    public function testABlankRowOfTheFirstFrameErasesTheShellRowItReplaces(?StyleSheet $styleSheet)
+    {
+        [$tui, $screen] = $this->createSeededTui();
+        $tui->add((new TextWidget("A\n\nB\nC\nD"))->addStyleClass('message')->finalize());
+        if (null !== $styleSheet) {
+            $tui->addStyleSheet($styleSheet);
+        }
+        $tui->requestRender();
+        $tui->processRender();
+
+        $this->assertSame(['user 1', 'user 2', 'A'], array_map('rtrim', $screen->getScrollback()));
+        $this->assertSame(['', 'B', 'C', 'D'], array_map('rtrim', $screen->getLines()));
+    }
+
     public function testStopWithAFullRepaintPendingIgnoresRowsRetainedToEraseThePopup()
     {
         [$tui, $screen] = $this->createScreenTui(4);
