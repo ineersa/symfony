@@ -14,7 +14,11 @@ namespace Symfony\Component\Tui\Tests\Widget;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Tui\Ansi\AnsiUtils;
+use Symfony\Component\Tui\Focus\FocusManager;
+use Symfony\Component\Tui\Input\Keybindings;
+use Symfony\Component\Tui\Render\RenderContext;
 use Symfony\Component\Tui\Render\Renderer;
+use Symfony\Component\Tui\Render\RenderRequestorInterface;
 use Symfony\Component\Tui\Style\Border;
 use Symfony\Component\Tui\Style\BorderPattern;
 use Symfony\Component\Tui\Style\Color;
@@ -22,8 +26,13 @@ use Symfony\Component\Tui\Style\Direction;
 use Symfony\Component\Tui\Style\Padding;
 use Symfony\Component\Tui\Style\Style;
 use Symfony\Component\Tui\Style\StyleSheet;
+use Symfony\Component\Tui\Terminal\VirtualTerminal;
+use Symfony\Component\Tui\Tui;
+use Symfony\Component\Tui\Widget\AbstractWidget;
 use Symfony\Component\Tui\Widget\ContainerWidget;
 use Symfony\Component\Tui\Widget\TextWidget;
+use Symfony\Component\Tui\Widget\VerticallyExpandableInterface;
+use Symfony\Component\Tui\Widget\WidgetTree;
 
 class ContainerTest extends TestCase
 {
@@ -573,6 +582,238 @@ class ContainerTest extends TestCase
         $this->assertSame(2, $updatedIdx - $firstIdx, 'Gap of 1 should produce 1 blank line between children');
     }
 
+    public function testExpansionUpdatesAcrossMutationsDuplicatesAndTailRestore()
+    {
+        $container = new ContainerWidget();
+        $items = [];
+        for ($i = 0; $i < 20; ++$i) {
+            $items[] = $item = new TextWidget('item '.$i);
+            $container->add($item);
+        }
+        $first = (new ContainerWidget())->expandVertically(true);
+        $dup = (new ContainerWidget())->expandVertically(true);
+        $container->add($first)->add($dup)->add($other = new TextWidget('other'))->add($dup);
+        $this->assertTrue($container->isVerticallyExpanded());
+
+        $container->remove($items[5]);
+        $container->remove($first);
+        $first->expandVertically(false);
+        $this->assertTrue($container->isVerticallyExpanded());
+
+        $container->remove($dup);
+        $all = $container->all();
+        $this->assertSame($dup, $all[\count($all) - 1]);
+        $this->assertSame($other, $all[\count($all) - 2]);
+        $this->assertTrue($container->isVerticallyExpanded());
+
+        $dup->expandVertically(false);
+        $container->add($live = new ContainerWidget());
+        $this->assertFalse($container->isVerticallyExpanded());
+        $container->remove($live);
+        $container->add(new TextWidget('chunk'));
+        $container->add($live->expandVertically(true));
+        $this->assertTrue($container->isVerticallyExpanded());
+        $live->expandVertically(false);
+        $this->assertFalse($container->isVerticallyExpanded());
+
+        $container->clear();
+        $this->assertSame([], $container->all());
+        $this->assertFalse($container->isVerticallyExpanded());
+        $this->assertNull($live->getParent());
+    }
+
+    public function testMutationDoesNotQueryChildExpansion()
+    {
+        $container = new ContainerWidget();
+        $opaque = new OpaqueExpansionTestWidget();
+        $container->add($opaque)->expandVertically(true)->expandVertically(false);
+        $opaque->invalidate();
+        $container->remove($opaque)->add($opaque)->clear();
+
+        $this->assertSame(0, $opaque->asks);
+    }
+
+    public function testCustomAllAndInheritedContainersTrackExpansion()
+    {
+        $inherited = new class extends ContainerWidget {
+            public function __construct()
+            {
+                $this->setStyle((new Style())->withGap(1));
+            }
+        };
+        for ($i = 0; $i < 20; ++$i) {
+            $inherited->add(new TextWidget('row '.$i));
+        }
+        $inherited->add($live = new ContainerWidget());
+        $this->assertFalse($inherited->isVerticallyExpanded());
+        $live->expandVertically(true);
+        $this->assertTrue($inherited->isVerticallyExpanded());
+        $live->expandVertically(false);
+        $this->assertFalse($inherited->isVerticallyExpanded());
+
+        $filtered = new class extends ContainerWidget {
+            public int $hiddenFromEnd = 0;
+
+            public function all(): array
+            {
+                $children = parent::all();
+
+                return $this->hiddenFromEnd ? \array_slice($children, 0, -$this->hiddenFromEnd) : $children;
+            }
+        };
+        $filtered->add(new TextWidget('a'))->add((new ContainerWidget())->expandVertically(true));
+        $this->assertTrue($filtered->isVerticallyExpanded());
+        $filtered->hiddenFromEnd = 1;
+        $filtered->invalidate();
+        $this->assertFalse($filtered->isVerticallyExpanded());
+        $filtered->hiddenFromEnd = 0;
+        $filtered->add(new TextWidget('b'));
+        $this->assertTrue($filtered->isVerticallyExpanded());
+
+        $keyed = new class extends ContainerWidget {
+            public function all(): array
+            {
+                $out = [];
+                foreach (array_reverse(parent::all()) as $i => $child) {
+                    $out[10 + $i * 5] = $child;
+                }
+
+                return $out;
+            }
+        };
+        $keyed->add($child = new ContainerWidget())->add(new TextWidget('tail'));
+        $this->assertFalse($keyed->isVerticallyExpanded());
+        $child->expandVertically(true);
+        $this->assertTrue($keyed->isVerticallyExpanded());
+        $child->expandVertically(false);
+        $this->assertFalse($keyed->isVerticallyExpanded());
+    }
+
+    public function testOpaqueGettersAndMidQuerySideEffects()
+    {
+        $opaqueContainer = new class extends ContainerWidget {
+            public bool $expanded = false;
+            public int $asks = 0;
+
+            public function isVerticallyExpanded(): bool
+            {
+                ++$this->asks;
+
+                return $this->expanded || parent::isVerticallyExpanded();
+            }
+        };
+        $opaqueLeaf = new OpaqueExpansionTestWidget();
+        $sibling = new ContainerWidget();
+        $tail = new TextWidget('tail');
+        $container = (new ContainerWidget())->add($sibling)->add($opaqueContainer)->add($opaqueLeaf)->add($tail);
+
+        $this->assertFalse($container->isVerticallyExpanded());
+        $this->assertSame(1, $opaqueContainer->asks);
+
+        $opaqueContainer->expanded = true;
+        $this->assertFalse($container->isVerticallyExpanded());
+        $tail->setText('tail 2');
+        $this->assertTrue($container->isVerticallyExpanded());
+        $this->assertSame(2, $opaqueContainer->asks);
+
+        $opaqueContainer->expanded = false;
+        $opaqueLeaf->expanded = true;
+        $tail->setText('tail 3');
+        $this->assertTrue($container->isVerticallyExpanded());
+
+        $opaqueLeaf->expanded = false;
+        $opaqueLeaf->expandsWhileAsked = $sibling;
+        $tail->setText('tail 4');
+        $this->assertFalse($container->isVerticallyExpanded());
+        $this->assertTrue($container->isVerticallyExpanded());
+    }
+
+    public function testOwnershipDetachRelinkAndOnDetachHooks()
+    {
+        $terminal = new VirtualTerminal(80, 24);
+        $tui = new Tui(null, $terminal);
+        $tree = new WidgetTree($tui, new Keybindings(), new FocusManager($this->createStub(RenderRequestorInterface::class)), new Renderer(), $terminal, $tui->getEventDispatcher());
+
+        $root = new ContainerWidget();
+        $middle = (new ContainerWidget())->add($inner = new ContainerWidget());
+        $root->add($middle)->add($other = new TextWidget('other'));
+        $tree->attach($root, null);
+        $this->assertFalse($root->isVerticallyExpanded());
+
+        $tree->detach($middle);
+        $inner->expandVertically(true);
+        $tree->attach($middle, $root);
+        $other->invalidate();
+        $this->assertTrue($root->isVerticallyExpanded());
+        $tree->detach($root);
+
+        $first = new ContainerWidget();
+        $second = new ContainerWidget();
+        for ($i = 0; $i < 20; ++$i) {
+            $first->add(new TextWidget('a '.$i));
+            $second->add(new TextWidget('b '.$i));
+        }
+        $first->add($shared = new ContainerWidget());
+        $this->assertFalse($first->isVerticallyExpanded());
+        $second->add($shared);
+        $shared->expandVertically(true);
+        $first->add(new TextWidget('after'));
+        $this->assertTrue($first->isVerticallyExpanded());
+        $this->assertTrue($second->isVerticallyExpanded());
+        $first->remove($shared);
+        $shared->expandVertically(false);
+        $second->invalidate();
+        $this->assertFalse($first->isVerticallyExpanded());
+        $this->assertFalse($second->isVerticallyExpanded());
+
+        $container = (new ContainerWidget())->add($earlier = new ContainerWidget());
+        for ($i = 0; $i < 18; ++$i) {
+            $container->add(new TextWidget('row '.$i));
+        }
+        $observed = null;
+        $hooked = new class extends ContainerWidget {
+            public ?\Closure $callback = null;
+
+            protected function onDetach(): void
+            {
+                if (null !== $this->callback) {
+                    ($this->callback)();
+                }
+            }
+        };
+        $hooked->expandVertically(true);
+        $hooked->callback = static function () use ($container, $earlier, &$observed): void {
+            $observed = $container->isVerticallyExpanded();
+            $earlier->expandVertically(true);
+        };
+        $container->add($hooked)->add(new TextWidget('tail'));
+        $tree->attach($container, null);
+        $this->assertTrue($container->isVerticallyExpanded());
+        $container->remove($hooked);
+        $this->assertTrue($observed);
+        $this->assertTrue($container->isVerticallyExpanded());
+        $earlier->expandVertically(false);
+        $this->assertFalse($container->isVerticallyExpanded());
+
+        $hooked->expandVertically(false);
+        $hooked->callback = static function (): void {
+            throw new \RuntimeException('detach failed');
+        };
+        $container->add($hooked)->add(new TextWidget('end'));
+        $this->assertFalse($container->isVerticallyExpanded());
+        try {
+            $container->remove($hooked);
+            $this->fail('Expected detach exception.');
+        } catch (\RuntimeException $e) {
+            $this->assertSame('detach failed', $e->getMessage());
+        }
+        $hooked->callback = null;
+        $container->add($hooked);
+        $hooked->expandVertically(true);
+        $this->assertTrue($container->isVerticallyExpanded());
+        $tree->detach($container);
+    }
+
     /**
      * @return string[]
      */
@@ -601,5 +842,37 @@ class BeforeRenderTestContainer extends ContainerWidget
         if (null !== $this->targetText) {
             $this->targetText->setText('updated by beforeRender');
         }
+    }
+}
+
+/** @internal */
+final class OpaqueExpansionTestWidget extends AbstractWidget implements VerticallyExpandableInterface
+{
+    public bool $expanded = false;
+    public int $asks = 0;
+    public ?ContainerWidget $expandsWhileAsked = null;
+
+    public function expandVertically(bool $expand): static
+    {
+        $this->expanded = $expand;
+
+        return $this;
+    }
+
+    public function isVerticallyExpanded(): bool
+    {
+        ++$this->asks;
+        if (null !== $this->expandsWhileAsked) {
+            $target = $this->expandsWhileAsked;
+            $this->expandsWhileAsked = null;
+            $target->expandVertically(true);
+        }
+
+        return $this->expanded;
+    }
+
+    public function render(RenderContext $context): array
+    {
+        return ['opaque'];
     }
 }

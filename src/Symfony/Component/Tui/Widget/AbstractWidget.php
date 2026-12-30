@@ -317,6 +317,9 @@ abstract class AbstractWidget
         $this->renderCacheLines = null;
 
         if (null !== $this->parent) {
+            if ($this->parent instanceof ContainerWidget) {
+                $this->parent->childInvalidated($this);
+            }
             $this->parent->invalidate();
         }
     }
@@ -337,6 +340,15 @@ abstract class AbstractWidget
         if ($this instanceof ParentInterface) {
             // detach() unlinked the descendants from their parents, so their changes since then did not invalidate this widget
             ++$this->renderRevision;
+        }
+
+        if ($this instanceof ContainerWidget) {
+            $this->rewindExpansionTo(0);
+        }
+
+        if ($parent instanceof ContainerWidget) {
+            // The widget may have changed while linked elsewhere, and keeps its position in this parent's list
+            $parent->childInvalidated($this);
         }
 
         if ($this instanceof FocusableInterface) {
@@ -362,9 +374,17 @@ abstract class AbstractWidget
         // dropping them silently unhooks the callbacks a caller registered
         // on a widget it still holds and may add back. Releasing one is the
         // caller's call to make, through off().
+        $parent = $this->parent;
         $this->onDetach();
         $this->parent = null;
         $this->context = null;
+
+        if ($this instanceof ContainerWidget) {
+            $this->rewindExpansionTo(0);
+        }
+        if ($parent instanceof ContainerWidget) {
+            $parent->childInvalidated($this);
+        }
     }
 
     /**
@@ -609,6 +629,10 @@ abstract class AbstractWidget
      */
     final protected function setParent(?self $parent): void
     {
+        if ($this->parent instanceof ContainerWidget && $this->parent !== $parent) {
+            // A child that leaves a container without remove() keeps its place in that container's list
+            $this->parent->childInvalidated($this);
+        }
         $this->parent = $parent;
         $this->invalidate();
     }
