@@ -42,9 +42,17 @@ class ContainerWidget extends AbstractWidget implements WidgetContainerInterface
 {
     /** @var AbstractWidget[] */
     private array $children = [];
+    /** @var array<int, int> Object id of each child => index of its first occurrence */
+    private array $childIndexes = [];
     private bool $verticallyExpanded = false;
     private ?bool $isVerticallyExpandedCache = null;
     private int $isVerticallyExpandedRevision = -1;
+    private int $checked = 0;
+    private bool $found = false;
+    /** @var array<class-string, bool> */
+    private static array $nativeAll = [];
+    /** @var array<class-string, bool> */
+    private static array $nativeExpansion = [];
 
     /**
      * @return $this
@@ -52,6 +60,8 @@ class ContainerWidget extends AbstractWidget implements WidgetContainerInterface
     public function add(AbstractWidget $widget): static
     {
         $this->children[] = $widget;
+        // Registered first, as attaching the child invalidates it
+        $this->childIndexes[spl_object_id($widget)] ??= \count($this->children) - 1;
         $this->attachChild($widget);
         $this->invalidate();
 
@@ -63,11 +73,24 @@ class ContainerWidget extends AbstractWidget implements WidgetContainerInterface
      */
     public function remove(AbstractWidget $widget): static
     {
-        if (false !== $index = array_search($widget, $this->children, true)) {
-            $this->detachChild($this->children[$index]);
-            array_splice($this->children, $index, 1);
-            $this->invalidate();
+        $index = $this->childIndexes[spl_object_id($widget)] ?? null;
+        if (null === $index) {
+            return $this;
         }
+
+        $this->detachChild($widget);
+        $this->rewindExpansionTo($index);
+        if ($index === \count($this->children) - 1) {
+            array_pop($this->children);
+            unset($this->childIndexes[spl_object_id($widget)]);
+        } else {
+            array_splice($this->children, $index, 1);
+            $this->childIndexes = [];
+            foreach ($this->children as $i => $child) {
+                $this->childIndexes[spl_object_id($child)] ??= $i;
+            }
+        }
+        $this->invalidate();
 
         return $this;
     }
@@ -83,7 +106,9 @@ class ContainerWidget extends AbstractWidget implements WidgetContainerInterface
             $this->detachChild($child);
         }
         if ($this->children) {
-            $this->children = [];
+            $this->children = $this->childIndexes = [];
+            $this->checked = 0;
+            $this->found = false;
             $this->invalidate();
         }
 
@@ -130,17 +155,62 @@ class ContainerWidget extends AbstractWidget implements WidgetContainerInterface
 
         $this->isVerticallyExpandedRevision = $revision;
 
-        if ($this->verticallyExpanded) {
+        if ($this->verticallyExpanded || $this->found) {
             return $this->isVerticallyExpandedCache = true;
         }
 
-        foreach ($this->all() as $child) {
-            if ($child instanceof VerticallyExpandableInterface && $child->isVerticallyExpanded()) {
+        $children = $this->all();
+        if (!(self::$nativeAll[static::class] ??= self::class === (new \ReflectionMethod($this, 'all'))->getDeclaringClass()->name)) {
+            foreach ($children as $child) {
+                if ($child instanceof VerticallyExpandableInterface && $child->isVerticallyExpanded()) {
+                    return $this->isVerticallyExpandedCache = true;
+                }
+            }
+
+            return $this->isVerticallyExpandedCache = false;
+        }
+
+        // The children before $checked answered false, or the last of them true, and none of them changed since
+        $certify = true;
+        for ($i = $this->checked, $n = \count($children); $i < $n; ++$i) {
+            $child = $children[$i];
+            $expands = $child instanceof VerticallyExpandableInterface && $child->isVerticallyExpanded();
+            // The proof stops at a child whose changes may not invalidate this container, or that changed while it was asked
+            $certify = $certify && $i === $this->checked && $revision === $this->getRenderRevision() && $child->getParent() === $this
+                && (self::$nativeExpansion[$child::class] ??= !$child instanceof VerticallyExpandableInterface || self::class === (new \ReflectionMethod($child, 'isVerticallyExpanded'))->getDeclaringClass()->name);
+            if ($certify) {
+                $this->checked = $i + 1;
+                $this->found = $expands;
+            }
+            if ($expands) {
                 return $this->isVerticallyExpandedCache = true;
             }
         }
 
         return $this->isVerticallyExpandedCache = false;
+    }
+
+    /**
+     * Records the change of a child, so that the next expansion query asks it and the children after it again.
+     *
+     * @internal
+     */
+    public function childInvalidated(AbstractWidget $child): void
+    {
+        $this->rewindExpansionTo($this->childIndexes[spl_object_id($child)] ?? 0);
+    }
+
+    /**
+     * Forgets the answers of the children from an index on.
+     *
+     * @internal
+     */
+    public function rewindExpansionTo(int $index): void
+    {
+        if ($index < $this->checked) {
+            $this->checked = $index;
+            $this->found = false;
+        }
     }
 
     /**
