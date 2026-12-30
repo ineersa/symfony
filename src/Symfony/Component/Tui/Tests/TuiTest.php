@@ -1510,12 +1510,43 @@ class TuiTest extends TestCase
             $tui->add((new TextWidget($text))->addStyleClass('message')->finalize());
         }
         $tui->requestRender(true);
+        $tui->addStyleSheet(new StyleSheet(['.message' => new Style()->withPadding([1, 0, 0, 0])]));
         $tui->start();
         $tui->processRender();
 
         $this->assertStringContainsString("\x1b[3J", $written(), 'An explicit full render replays the frame from the origin.');
-        $this->assertSame(['T1'], array_map('rtrim', $screen->getScrollback()));
-        $this->assertSame(['T2', 'T3', 'T4', 'T5'], array_map('rtrim', $screen->getLines()));
+        $this->assertSame(['', 'T1', '', 'T2', '', 'T3'], array_map('rtrim', $screen->getScrollback()));
+        $this->assertSame(['', 'T4', '', 'T5'], array_map('rtrim', $screen->getLines()));
+    }
+
+    public static function styleSheetAddedAfterTheFirstFrameProvider(): iterable
+    {
+        yield 'after the first frame' => [static function (Tui $tui, StyleSheet $styleSheet): void {
+            $tui->addStyleSheet($styleSheet);
+        }];
+
+        yield 'after a restart' => [static function (Tui $tui, StyleSheet $styleSheet): void {
+            $tui->stop();
+            $tui->addStyleSheet($styleSheet);
+            $tui->start();
+        }];
+    }
+
+    #[DataProvider('styleSheetAddedAfterTheFirstFrameProvider')]
+    public function testAddingAStyleSheetAfterTheFirstFrameReplaysTheRowsThatDidNotReachScrollback(\Closure $addStyleSheet)
+    {
+        [$tui, $screen, $written] = $this->createSeededTui();
+        foreach (['T1', 'T2', 'T3'] as $text) {
+            $tui->add((new TextWidget($text))->addStyleClass('message')->finalize());
+        }
+        $tui->start();
+        $tui->processRender();
+        $addStyleSheet($tui, new StyleSheet(['.message' => new Style()->withPadding([1, 0, 0, 0])]));
+        $tui->processRender();
+
+        $this->assertStringContainsString("\x1b[3J", $written(), 'A full render replays the frame once a frame was rendered, whatever reached scrollback.');
+        $this->assertSame(['', 'T1'], array_map('rtrim', $screen->getScrollback()));
+        $this->assertSame(['', 'T2', '', 'T3'], array_map('rtrim', $screen->getLines()));
     }
 
     public function testAddingAStyleSheetAfterARestartStillReplaysTheCommittedRows()
