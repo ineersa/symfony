@@ -52,6 +52,8 @@ final class Renderer implements WidgetRendererInterface
 
     /** @var array<class-string, bool> */
     private array $postRenderOverridden = [];
+    /** @var array<class-string, bool> whether the container class lists its children itself, in all() */
+    private array $listsItsChildren = [];
 
     /** Invalidations raised by beforeRender(), which the render that follows takes into account */
     private int $syncRevisions = 0;
@@ -83,8 +85,15 @@ final class Renderer implements WidgetRendererInterface
      * @var \WeakMap<AbstractWidget, array{\WeakReference<LineBufferInterface>, int, list<array{int, int}>}>
      */
     private \WeakMap $regionCache;
+    /** @var \WeakMap<ContainerWidget, SkippedPrefix> */
+    private \WeakMap $skippedPrefixes;
+    /** @var \WeakMap<AbstractWidget, int> the frame in which an ancestor last shifted the widget's content after rendering it */
+    private \WeakMap $shiftedAfterRender;
+    private int $frame = 0;
     private int $committedLineCount = 0;
     private int $transientRowCount = 0;
+    /** First row of the current frame that is not already in the scrollback */
+    private int $skipAbove = 0;
     private readonly bool $committedRegions;
 
     /**
@@ -95,6 +104,8 @@ final class Renderer implements WidgetRendererInterface
         $this->fontRegistry = $fontRegistry ?? new FontRegistry();
         $this->styleCache = new \WeakMap();
         $this->regionCache = new \WeakMap();
+        $this->skippedPrefixes = new \WeakMap();
+        $this->shiftedAfterRender = new \WeakMap();
         $this->committedRegions = $committedRegions;
         $this->positionTracker = new PositionTracker($committedRegions);
         $this->layoutEngine = new LayoutEngine($this, $this->positionTracker, $this->fontRegistry);
@@ -119,6 +130,8 @@ final class Renderer implements WidgetRendererInterface
     public function addStyleSheet(StyleSheet $styleSheet): void
     {
         $this->styleSheet->merge($styleSheet);
+        // A stylesheet changes even the children whose rows we no longer visit.
+        $this->skippedPrefixes = new \WeakMap();
     }
 
     /**
@@ -149,19 +162,25 @@ final class Renderer implements WidgetRendererInterface
 
     /**
      * Render the widget tree starting from root.
+     *
+     * Rows above $skipAbove already reached the scrollback: in committed mode their
+     * widgets are not visited again until a replay needs them rendered.
      */
-    public function renderFrame(ContainerWidget $root, int $columns, int $rows): LineBufferInterface
+    public function renderFrame(ContainerWidget $root, int $columns, int $rows, int $skipAbove = 0): LineBufferInterface
     {
         $context = new RenderContext($columns, $rows, null, $this->fontRegistry, fillRows: true);
         $this->currentColumns = $columns;
         $this->styleCache = new \WeakMap();
         $this->positionTracker->reset();
+        $this->skipAbove = $this->committedRegions ? max(0, $skipAbove) : 0;
+        ++$this->frame;
 
         $this->tracksComposites = true;
         try {
             $result = $this->renderWidgetLines($root, $context);
         } finally {
             $this->tracksComposites = false;
+            $this->skipAbove = 0;
         }
 
         $this->positionTracker->setWidgetRect($root, new WidgetRect(0, 0, $columns, \count($result)));
@@ -213,10 +232,6 @@ final class Renderer implements WidgetRendererInterface
             return $lines;
         }
 
-        if ($widget instanceof ParentInterface) {
-            $this->refreshOuterColors($widget, $resolvedStyle);
-        }
-
         $maxColumns = $resolvedStyle->getMaxColumns();
         if (null !== $maxColumns && $context->getColumns() > $maxColumns) {
             $context = $context->withColumns($maxColumns);
@@ -224,17 +239,34 @@ final class Renderer implements WidgetRendererInterface
 
         $styledContext = $context->withStyle($resolvedStyle);
 
+        // Reflection once per class: the hook costs nothing to widgets that
+        // do not override it, since only then do the lines need materializing
+        $postRenderOverridden = $this->postRenderOverridden[$widget::class] ??= AbstractWidget::class !== new \ReflectionMethod($widget, 'postRender')->getDeclaringClass()->name;
+
+        // The children in the scrollback are decided first: the colors of the others alone are refreshed
+        $prefix = $widget instanceof ContainerWidget ? $this->skippedPrefix($widget, $context, $resolvedStyle) : null;
+        if ($widget instanceof ParentInterface) {
+            $this->refreshOuterColors($widget, $resolvedStyle, $prefix?->scanned ?? 0);
+        }
+
+        $childrenChanged = false;
         if ($widget instanceof ContainerWidget) {
-            $lines = $this->renderContainer($widget, $styledContext, $resolvedStyle);
+            $childrenVersion = $widget->getChildrenVersion();
+            [$lines, $prefix] = $this->renderContainer($widget, $styledContext, $resolvedStyle, $prefix);
+            if (null !== $prefix && $widget->getChildrenVersion() !== $childrenVersion) {
+                // A hook changed the children while they were laid out: one may have gone and another have come, so
+                // their number alone does not tell. The frame keeps the children it started with, as any layout does;
+                // the prefix is dropped, since its indices no longer name the skipped children.
+                unset($this->skippedPrefixes[$widget]);
+                $childrenChanged = true;
+            }
         } else {
             $innerContext = $this->chromeApplier->computeInnerContext($styledContext, $resolvedStyle);
             $lines = new ArrayLineBuffer(array_values($widget instanceof ParentInterface && $this->tracksComposites ? $this->renderComposite($widget, $innerContext, $context->getColumns(), $resolvedStyle) : $widget->render($innerContext)));
             $lines = $this->chromeApplier->apply($lines, $context->getColumns(), $resolvedStyle, $widget);
         }
 
-        // Reflection once per class: the hook costs nothing to widgets that
-        // do not override it, since only then do the lines need materializing
-        if ($this->postRenderOverridden[$widget::class] ??= AbstractWidget::class !== new \ReflectionMethod($widget, 'postRender')->getDeclaringClass()->name) {
+        if ($postRenderOverridden) {
             $lines = new ArrayLineBuffer($widget->postRender($lines->toArray(), $context));
         }
 
@@ -245,7 +277,7 @@ final class Renderer implements WidgetRendererInterface
         }
         $this->positionTracker->markRendered($widget);
         if ($this->committedRegions) {
-            $this->cacheRegions($widget, $lines);
+            $this->cacheRegions($widget, $lines, $prefix, $childrenChanged);
         }
 
         return $lines;
@@ -387,12 +419,12 @@ final class Renderer implements WidgetRendererInterface
     /**
      * Drop the render cache of the children that were rendered inside other colors.
      */
-    private function refreshOuterColors(AbstractWidget&ParentInterface $widget, Style $resolvedStyle): void
+    private function refreshOuterColors(AbstractWidget&ParentInterface $widget, Style $resolvedStyle, int $skip = 0): void
     {
         [$color, $background] = $this->outerColors[$widget] ?? [null, null];
         $colors = [$resolvedStyle->getColor()?->toForegroundCode() ?? $color, $resolvedStyle->getBackground()?->toBackgroundCode() ?? $background];
 
-        foreach ($widget->all() as $child) {
+        foreach ($skip ? \array_slice($widget->all(), $skip) : $widget->all() as $child) {
             if ($colors !== ($this->outerColors[$child] ?? null)) {
                 $this->outerColors[$child] = $colors;
                 $child->clearRenderCache();
@@ -449,7 +481,7 @@ final class Renderer implements WidgetRendererInterface
 
         if (null !== $textAlign = $resolvedStyle->getTextAlign()) {
             // The lines are shifted when the chrome is applied
-            $this->positionTracker->shiftContentPositions($children, $this->chromeApplier->computeTextAlignOffset($textAlign, new ArrayLineBuffer(array_values($lines))->getMaxVisibleWidth(), $innerContext->getColumns()));
+            $this->shiftAfterRender($children, $this->chromeApplier->computeTextAlignOffset($textAlign, new ArrayLineBuffer(array_values($lines))->getMaxVisibleWidth(), $innerContext->getColumns()));
         }
 
         return $lines;
@@ -457,11 +489,28 @@ final class Renderer implements WidgetRendererInterface
 
     /**
      * Render a container widget with its children.
+     *
+     * @return array{LineBufferInterface, ?SkippedPrefix} the lines, and the children skipped in the scrollback
      */
-    private function renderContainer(ContainerWidget $widget, RenderContext $context, Style $resolvedStyle): LineBufferInterface
+    private function renderContainer(ContainerWidget $widget, RenderContext $context, Style $resolvedStyle, ?SkippedPrefix $prefix): array
     {
+        $columns = $context->getColumns();
+        $rows = $context->getRows();
+        $direction = $resolvedStyle->getDirection() ?? Direction::Vertical;
+        $gap = $resolvedStyle->getGap() ?? 0;
+        $verticalAlign = $resolvedStyle->getVerticalAlign();
+        $align = $resolvedStyle->getAlign();
+
+        if (null === $prefix) {
+            // Every child is walked: whatever changed since the last walk is seen now, and the rows
+            // captured by an earlier skip may not be the ones the walk just placed.
+            unset($this->skippedPrefixes[$widget]);
+            $widget->takeLowestInvalidatedChild();
+        }
+
+        $candidates = null === $prefix ? $widget->all() : \array_slice($widget->all(), $prefix->scanned);
         $children = [];
-        foreach ($widget->all() as $child) {
+        foreach ($candidates as $child) {
             if (!$this->resolveStyle($child)->getHidden()) {
                 $children[] = $child;
             } elseif ($this->positionTracker->isActive()) {
@@ -469,17 +518,11 @@ final class Renderer implements WidgetRendererInterface
             }
         }
 
-        $columns = $context->getColumns();
-        $rows = $context->getRows();
-
-        if (!$children) {
-            return $this->chromeApplier->apply(new ArrayLineBuffer([]), $columns, $resolvedStyle, $widget);
+        if (!$children && null === $prefix) {
+            return [$this->chromeApplier->apply(new ArrayLineBuffer([]), $columns, $resolvedStyle, $widget), null];
         }
 
         [$innerColumns, $innerRows] = $this->chromeApplier->computeInnerDimensions($columns, $rows, $resolvedStyle);
-
-        $direction = $resolvedStyle->getDirection() ?? Direction::Vertical;
-        $gap = $resolvedStyle->getGap() ?? 0;
 
         $gapLine = null;
         if ($gap > 0) {
@@ -493,9 +536,7 @@ final class Renderer implements WidgetRendererInterface
             $this->positionTracker->push($parentRow + $chromeTop, $parentCol + $chromeLeft);
         }
 
-        $align = $resolvedStyle->getAlign();
         $hasAlign = null !== $align && Align::Left !== $align;
-        $verticalAlign = $resolvedStyle->getVerticalAlign();
         $hasVerticalAlign = null !== $verticalAlign;
 
         $childLines = $this->layoutEngine->layout(
@@ -506,6 +547,7 @@ final class Renderer implements WidgetRendererInterface
             $direction,
             $gapLine,
             Direction::Horizontal === $direction ? $verticalAlign : null,
+            $prefix,
         );
 
         $this->positionTracker->pop();
@@ -518,7 +560,7 @@ final class Renderer implements WidgetRendererInterface
                     new ArrayLineBuffer(array_fill(0, $verticalOffset, '')),
                     $childLines,
                 ]);
-                $this->positionTracker->shiftContentPositions($children, 0, $verticalOffset);
+                $this->shiftAfterRender($children, 0, $verticalOffset);
             }
         }
 
@@ -533,15 +575,179 @@ final class Renderer implements WidgetRendererInterface
 
         if ($hasAlign && 0 < $alignOffset = $this->layoutEngine->computeAlignOffset($childLines, $innerColumns, $align)) {
             $childLines = $this->layoutEngine->shiftLines($childLines, $alignOffset);
-            $this->positionTracker->shiftContentPositions($children, $alignOffset);
+            $this->shiftAfterRender($children, $alignOffset);
         }
 
         if (null !== $textAlign = $resolvedStyle->getTextAlign()) {
             // The lines are shifted when the chrome is applied
-            $this->positionTracker->shiftContentPositions($children, $this->chromeApplier->computeTextAlignOffset($textAlign, $childLines->getMaxVisibleWidth(), $innerColumns));
+            $this->shiftAfterRender($children, $this->chromeApplier->computeTextAlignOffset($textAlign, $childLines->getMaxVisibleWidth(), $innerColumns));
         }
 
-        return $this->chromeApplier->apply($childLines, $columns, $resolvedStyle, $widget);
+        return [$this->chromeApplier->apply($childLines, $columns, $resolvedStyle, $widget), $prefix];
+    }
+
+    /**
+     * Moves what an ancestor laid out to where its alignment puts it, and notes that the children it shifts keep no
+     * placement of their own: rows skipped above the scrollback are not walked again in the frame that follows.
+     */
+    private function shiftAfterRender(array $children, int $columns, int $rows = 0): void
+    {
+        $this->positionTracker->shiftContentPositions($children, $columns, $rows);
+        foreach ($children as $child) {
+            $this->shiftedAfterRender[$child] = $this->frame;
+        }
+    }
+
+    /**
+     * The children of a plain vertical list that lie in the scrollback are not walked again.
+     *
+     * Rows in the scrollback keep the placement of their last walk. Only a plain vertical
+     * list allows that: chrome, alignment and postRender() read every row, and the height
+     * of a filling child depends on all of its siblings. A container that lists its children
+     * itself may key, filter or order them otherwise than add() does, so the positions the
+     * skip keeps an eye on would not be theirs: it is always walked in full.
+     */
+    private function skippedPrefix(ContainerWidget $widget, RenderContext $context, Style $resolvedStyle): ?SkippedPrefix
+    {
+        $direction = $resolvedStyle->getDirection() ?? Direction::Vertical;
+        $listsItsChildren = $this->listsItsChildren[$widget::class] ??= ContainerWidget::class !== new \ReflectionMethod($widget, 'all')->getDeclaringClass()->name;
+        if ($this->skipAbove <= 0 || Direction::Vertical !== $direction || null !== $resolvedStyle->getVerticalAlign()
+            || !(null === ($align = $resolvedStyle->getAlign()) || Align::Left === $align) || $this->postRenderOverridden[$widget::class]
+            || $listsItsChildren || !$this->chromeApplier->isIdentity($resolvedStyle)) {
+            return null;
+        }
+        if (($this->shiftedAfterRender[$widget] ?? -1) === $this->frame - 1) {
+            // An ancestor shifts the children again after every walk, so the rectangles of a skipped row would drift: walk in full.
+            unset($this->skippedPrefixes[$widget]);
+
+            return null;
+        }
+
+        // The skipped children keep the lines of their last walk, so they must still be rendered in the colors they inherit
+        [$color, $background] = $this->outerColors[$widget] ?? [null, null];
+        $colors = [$resolvedStyle->getColor()?->toForegroundCode() ?? $color, $resolvedStyle->getBackground()?->toBackgroundCode() ?? $background];
+        if (null !== ($prefix = $this->skippedPrefixes[$widget] ?? null) && $colors !== $prefix->colors) {
+            unset($this->skippedPrefixes[$widget]);
+        }
+        $prefix = $this->skipScrollbackRows($widget, $context->getColumns(), $context->getRows(), $resolvedStyle->getGap() ?? 0);
+        if (null !== $prefix) {
+            $prefix->colors = $colors;
+        }
+
+        return $prefix;
+    }
+
+    /**
+     * The leading children of the container that lie entirely in the scrollback.
+     *
+     * None of them was invalidated since the container last walked its children, so the lines,
+     * the placement and the regions of that walk still hold. A pass without position tracking
+     * does not know where the container will be placed and goes by its last placement; the
+     * tracked pass that follows lays the container out again from the row it is placed at.
+     */
+    private function skipScrollbackRows(ContainerWidget $widget, int $columns, int $rows, int $gap): ?SkippedPrefix
+    {
+        $tracker = $this->positionTracker;
+        $last = $tracker->getWidgetRect($widget);
+        if ($tracker->isActive()) {
+            [$top, $left] = $tracker->currentOffset();
+            if (null === $last || $last->row !== $top || $last->col !== $left) {
+                // The children keep the rectangles of their last walk, relative to where the container was placed then, or
+                // lost them when the container was detached: placed elsewhere this time, walk them again.
+                unset($this->skippedPrefixes[$widget]);
+
+                return null;
+            }
+        } else {
+            $top = $last?->row ?? -1;
+        }
+        if ($top < 0) {
+            return null;
+        }
+        $skip = $this->skipAbove - $top;
+        if ($skip <= 0) {
+            return null;
+        }
+
+        $takes = $widget->getInvalidationTakeCount();
+        $lowest = $widget->takeLowestInvalidatedChild();
+        $prefix = $this->skippedPrefixes[$widget] ?? null;
+        $childCount = \count($widget->all());
+        if (null !== $prefix && ($prefix->columns !== $columns || $prefix->rows !== $rows || $prefix->top !== $top || $prefix->gap !== $gap || $prefix->scanned > $lowest
+            || $prefix->takes !== $takes)) {
+            // The container moved or was restyled, one of the skipped children changed, or another renderer of the same tree
+            // took the note of a change since: walk them again before skipping any.
+            unset($this->skippedPrefixes[$widget]);
+            $prefix = null;
+        }
+        $prefix ??= new SkippedPrefix($columns, $rows, $top, $gap);
+
+        $children = $widget->all();
+        $prefix->childCount = \count($children);
+        while ($prefix->scanned < $lowest && $prefix->scanned < $prefix->childCount) {
+            $child = $children[$prefix->scanned];
+            if ($this->resolveStyle($child)->getHidden()) {
+                if (null !== $tracker->getWidgetRect($child)) {
+                    // Still placed by an earlier walk: the walk that follows removes its rectangle
+                    break;
+                }
+                ++$prefix->scanned;
+                continue;
+            }
+            if ($child instanceof VerticallyExpandableInterface && $child->isVerticallyExpanded()) {
+                break;
+            }
+            $lines = $child->getRenderCache($columns, $rows);
+            if (null === $lines || $lines !== ($this->regionCache[$child][0] ?? null)?->get()) {
+                break;
+            }
+            if ($child instanceof ParentInterface && $tracker->isUntracked($child)) {
+                // Rendered by a pass without placement: only the pass that follows finds where its children lie.
+                break;
+            }
+            $height = \count($lines);
+            $offset = $prefix->height + ($prefix->placedCount > 0 ? $gap : 0);
+            if (0 === $height) {
+                // Never placed: it takes no row, but it is one of the children the layout spaces.
+                ++$prefix->scanned;
+                ++$prefix->visibleCount;
+                continue;
+            }
+            $rect = $tracker->getWidgetRect($child);
+            if (null === $rect || $rect->row !== $top + $offset || $rect->rows !== $height) {
+                break;
+            }
+            if ($offset + $height > $skip) {
+                break;
+            }
+            [, $childCommitted, $childTransient] = $this->regionCache[$child];
+            if ($height !== $childCommitted || [] !== $childTransient) {
+                // Rows that a transient child covers, or that a child only partly committed, are left to the walk that
+                // follows: the region fold then starts again there, as it does without a skip.
+                break;
+            }
+            if ($prefix->placedCount > 0 && $gap > 0) {
+                // As wide as a laid out gap, so that an aligned ancestor leaves these rows alone too.
+                $prefix->parts[] = new ArrayLineBuffer(array_fill(0, $gap, str_repeat(' ', $gapWidth = max(1, $columns))));
+                $prefix->maxVisibleWidth = max($prefix->maxVisibleWidth, $gapWidth);
+            }
+            $prefix->parts[] = $lines;
+            ++$prefix->placedCount;
+            ++$prefix->visibleCount;
+            $prefix->height = $offset + $height;
+            $prefix->maxVisibleWidth = max($prefix->maxVisibleWidth, $lines->getMaxVisibleWidth());
+            ++$prefix->scanned;
+        }
+
+        if (0 === $prefix->placedCount) {
+            unset($this->skippedPrefixes[$widget]);
+
+            return null;
+        }
+        $prefix->takes = $widget->getInvalidationTakeCount();
+        $this->skippedPrefixes[$widget] = $prefix;
+
+        return $prefix;
     }
 
     private function validateLines(AbstractWidget $widget, LineBufferInterface $lines, int $availableColumns): void
@@ -562,7 +768,7 @@ final class Renderer implements WidgetRendererInterface
         }
     }
 
-    private function cacheRegions(AbstractWidget $widget, LineBufferInterface $lines): void
+    private function cacheRegions(AbstractWidget $widget, LineBufferInterface $lines, ?SkippedPrefix $prefix, bool $childrenChanged): void
     {
         $height = \count($lines);
         $committed = 0;
@@ -574,10 +780,22 @@ final class Renderer implements WidgetRendererInterface
             $style = $this->resolveStyle($widget);
             $vertical = Direction::Vertical === ($style->getDirection() ?? Direction::Vertical);
             $gap = $style->getGap() ?? 0;
+            $committed = 0;
             $previousPlaced = false;
             $lastingSeen = false;
-            foreach ($widget->all() as $child) {
-                if (!$this->positionTracker->wasPlaced($child) || null === $rect = $this->positionTracker->getWidgetRect($child)) {
+            $children = $widget->all();
+            if (null !== $prefix && !$childrenChanged) {
+                // Children skipped above the scrollback are committed rows without a transient one: their walk placed them, so
+                // the fold carries on from where they end.
+                $committed = $prefix->height;
+                $previousPlaced = $lastingSeen = $prefix->placedCount > 0;
+                $children = \array_slice($children, $prefix->scanned);
+            }
+            foreach ($children as $child) {
+                $rect = $this->positionTracker->getWidgetRect($child);
+                // A hook changed the children while they were laid out: the skipped ones are no longer at the positions the
+                // prefix names, but the rectangle of their last walk still tells which rows the frame holds, while they are listed.
+                if (null === $rect || !$childrenChanged && !$this->positionTracker->wasPlaced($child)) {
                     continue;
                 }
                 [, $childCommitted, $childTransient] = $this->regionCache[$child] ?? [null, 0, []];

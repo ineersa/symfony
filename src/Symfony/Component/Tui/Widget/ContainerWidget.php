@@ -45,14 +45,23 @@ class ContainerWidget extends AbstractWidget implements WidgetContainerInterface
     private bool $verticallyExpanded = false;
     private ?bool $isVerticallyExpandedCache = null;
     private int $isVerticallyExpandedRevision = -1;
+    /** @var array<int, int> child object id => index in the list of children */
+    private array $childIndexes = [];
+    private int $lowestInvalidatedChild = \PHP_INT_MAX;
+    /** Counts the changes of the list of children: add(), remove() and clear(). */
+    private int $childrenVersion = 0;
+    /** Counts the takes of the note above, so that a Renderer can tell whether another one took it in between. */
+    private int $invalidationTakes = 0;
 
     /**
      * @return $this
      */
     public function add(AbstractWidget $widget): static
     {
+        $this->childIndexes[spl_object_id($widget)] = \count($this->children);
         $this->children[] = $widget;
         $this->attachChild($widget);
+        ++$this->childrenVersion;
         $this->invalidate();
 
         return $this;
@@ -66,6 +75,12 @@ class ContainerWidget extends AbstractWidget implements WidgetContainerInterface
         if (false !== $index = array_search($widget, $this->children, true)) {
             $this->detachChild($this->children[$index]);
             array_splice($this->children, $index, 1);
+            $this->childIndexes = [];
+            foreach ($this->children as $i => $child) {
+                $this->childIndexes[spl_object_id($child)] = $i;
+            }
+            $this->lowestInvalidatedChild = 0;
+            ++$this->childrenVersion;
             $this->invalidate();
         }
 
@@ -84,6 +99,9 @@ class ContainerWidget extends AbstractWidget implements WidgetContainerInterface
         }
         if ($this->children) {
             $this->children = [];
+            $this->childIndexes = [];
+            $this->lowestInvalidatedChild = 0;
+            ++$this->childrenVersion;
             $this->invalidate();
         }
 
@@ -141,6 +159,54 @@ class ContainerWidget extends AbstractWidget implements WidgetContainerInterface
         }
 
         return $this->isVerticallyExpandedCache = false;
+    }
+
+    /**
+     * The lowest index among the children invalidated since the last call, or the number of children.
+     *
+     * @internal Used by the Renderer to tell whether rows it skipped still hold
+     */
+    public function takeLowestInvalidatedChild(): int
+    {
+        ++$this->invalidationTakes;
+        $lowest = min($this->lowestInvalidatedChild, \count($this->children));
+        $this->lowestInvalidatedChild = \PHP_INT_MAX;
+
+        return $lowest;
+    }
+
+    /**
+     * The number of takes so far: a Renderer that skipped rows compares it with its own last take.
+     *
+     * @internal
+     */
+    public function getInvalidationTakeCount(): int
+    {
+        return $this->invalidationTakes;
+    }
+
+    /**
+     * The number of times the list of children changed since the container was created.
+     *
+     * @internal Used by the Renderer to tell whether a hook changed the children while they were laid out
+     */
+    public function getChildrenVersion(): int
+    {
+        return $this->childrenVersion;
+    }
+
+    /**
+     * A direct child was invalidated, so the container changes too; it notes the lowest child that changed, which
+     * tells the Renderer whether rows it skipped still hold.
+     *
+     * @internal Called by invalidate()
+     */
+    final protected function onChildInvalidated(AbstractWidget $child): void
+    {
+        // A child the container does not list itself can sit anywhere.
+        $this->lowestInvalidatedChild = min($this->lowestInvalidatedChild, $this->childIndexes[spl_object_id($child)] ?? 0);
+
+        $this->invalidate();
     }
 
     /**

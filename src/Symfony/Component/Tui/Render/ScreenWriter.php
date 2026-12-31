@@ -116,6 +116,22 @@ final class ScreenWriter
     }
 
     /**
+     * First row of the next frame whose content is still read.
+     *
+     * The rows above it reached the scrollback and are only read again by a replay, which starts at the first row.
+     */
+    public function getFirstRequiredRow(): int
+    {
+        $columns = $this->terminal->getColumns();
+
+        if (!$this->committedRegions || null === $this->previousLines || (0 !== $this->previousWidth && ($this->previousWidth !== $columns || $this->previousHeight !== $this->terminal->getRows()))) {
+            return 0;
+        }
+
+        return $this->scrollbackLineCount;
+    }
+
+    /**
      * Map a frame row to its last displayed row, without clipping off-screen rows.
      */
     public function getDisplayedRow(int $row): int
