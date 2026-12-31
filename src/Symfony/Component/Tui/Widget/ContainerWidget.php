@@ -50,6 +50,8 @@ class ContainerWidget extends AbstractWidget implements WidgetContainerInterface
     /** @var \WeakMap<self, object{checked: int, found: bool, indexes: array<int, int>}>|null Large-container expansion prefix and child-index state, keyed by object identity so clones and unserialized copies never inherit it */
     private static ?\WeakMap $expansionState = null;
     private static int $invalidationCount = 0;
+    /** @var array<int, int> */
+    private static array $evaluating = [];
     /** @var array<class-string, bool> */
     private static array $nativeAll = [];
     /** @var array<class-string, bool> */
@@ -170,6 +172,11 @@ class ContainerWidget extends AbstractWidget implements WidgetContainerInterface
     {
         $revision = $this->getRenderRevision();
         if ($this->isVerticallyExpandedRevision === $revision) {
+            if (self::$evaluating && isset(self::$evaluating[spl_object_id($this)])) {
+                // Returning an unfinished same-revision value; prevent enclosing scans from recording it
+                ++self::$invalidationCount;
+            }
+
             return $this->isVerticallyExpandedCache;
         }
 
@@ -180,51 +187,59 @@ class ContainerWidget extends AbstractWidget implements WidgetContainerInterface
             return $this->isVerticallyExpandedCache = true;
         }
 
-        $nativeAll = self::$nativeAll[static::class] ??= self::class === (new \ReflectionMethod($this, 'all'))->getDeclaringClass()->name;
-        if (!$nativeAll || (null === $state && \count($this->children) <= self::INDEX_THRESHOLD)) {
-            foreach ($nativeAll ? $this->children : $this->all() as $child) {
-                if ($child instanceof VerticallyExpandableInterface && $child->isVerticallyExpanded()) {
-                    return $this->isVerticallyExpandedCache = true;
+        $id = spl_object_id($this);
+        self::$evaluating[$id] = (self::$evaluating[$id] ?? 0) + 1;
+        try {
+            $nativeAll = self::$nativeAll[static::class] ??= self::class === (new \ReflectionMethod($this, 'all'))->getDeclaringClass()->name;
+            if (!$nativeAll || (null === $state && \count($this->children) <= self::INDEX_THRESHOLD)) {
+                foreach ($nativeAll ? $this->children : $this->all() as $child) {
+                    if ($child instanceof VerticallyExpandableInterface && $child->isVerticallyExpanded()) {
+                        return $this->isVerticallyExpandedCache = true;
+                    }
+                }
+
+                return $this->isVerticallyExpandedCache = false;
+            }
+
+            // Snapshot children via copy-on-write so mid-query mutations cannot corrupt iteration
+            $children = $this->children;
+            $invalidation = self::$invalidationCount;
+            $checked = $state->checked ?? 0;
+            $found = false;
+            $record = true;
+            $expands = false;
+            for ($i = $checked, $n = \count($children); $i < $n; ++$i) {
+                $child = $children[$i];
+                $expandable = $child instanceof VerticallyExpandableInterface;
+                $expands = $expandable && $child->isVerticallyExpanded();
+                // Stop recording if the child may change without invalidating $this, no longer belongs to $this, or mutated $this mid-query
+                $record = $record && $invalidation === self::$invalidationCount && $revision === $this->getRenderRevision() && $child->getParent() === $this
+                    && (!$expandable || (self::$nativeExpansion[$child::class] ??= self::class === (new \ReflectionMethod($child, 'isVerticallyExpanded'))->getDeclaringClass()->name));
+                if ($record) {
+                    $checked = $i + 1;
+                    $found = $expands;
+                }
+                if ($expands) {
+                    break;
                 }
             }
 
-            return $this->isVerticallyExpandedCache = false;
-        }
-
-        // Snapshot children via copy-on-write so mid-query mutations cannot corrupt iteration
-        $children = $this->children;
-        $invalidation = self::$invalidationCount;
-        $checked = $state->checked ?? 0;
-        $found = false;
-        $record = true;
-        $expands = false;
-        for ($i = $checked, $n = \count($children); $i < $n; ++$i) {
-            $child = $children[$i];
-            $expandable = $child instanceof VerticallyExpandableInterface;
-            $expands = $expandable && $child->isVerticallyExpanded();
-            // Stop recording if the child may change without invalidating $this, no longer belongs to $this, or mutated $this mid-query
-            $record = $record && $invalidation === self::$invalidationCount && $revision === $this->getRenderRevision() && $child->getParent() === $this
-                && (!$expandable || (self::$nativeExpansion[$child::class] ??= self::class === (new \ReflectionMethod($child, 'isVerticallyExpanded'))->getDeclaringClass()->name));
-            if ($record) {
-                $checked = $i + 1;
-                $found = $expands;
+            if ($invalidation === self::$invalidationCount && $revision === $this->getRenderRevision()) {
+                if (null !== $state) {
+                    $state->checked = $checked;
+                    $state->found = $found;
+                } elseif ($checked > self::INDEX_THRESHOLD && 2 * $checked >= $n) {
+                    // Only index once at least half the list was already scanned so index construction stays O(checked)
+                    $this->maybeBuildExpansionState($checked, $found);
+                }
             }
-            if ($expands) {
-                break;
+
+            return $this->isVerticallyExpandedCache = $expands;
+        } finally {
+            if (0 === --self::$evaluating[$id]) {
+                unset(self::$evaluating[$id]);
             }
         }
-
-        if ($invalidation === self::$invalidationCount && $revision === $this->getRenderRevision()) {
-            if (null !== $state) {
-                $state->checked = $checked;
-                $state->found = $found;
-            } elseif ($checked > self::INDEX_THRESHOLD && 2 * $checked >= $n) {
-                // Only index once at least half the list was already scanned so index construction stays O(checked)
-                $this->maybeBuildExpansionState($checked, $found);
-            }
-        }
-
-        return $this->isVerticallyExpandedCache = $expands;
     }
 
     /**

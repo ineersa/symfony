@@ -705,7 +705,7 @@ class ContainerTest extends TestCase
         $opaqueLeaf = new OpaqueExpansionTestWidget();
         $sibling = new ContainerWidget();
         $tail = new TextWidget('tail');
-        $container = (new ContainerWidget())->add($sibling)->add($opaqueContainer)->add($opaqueLeaf)->add($tail);
+        $container = $this->createPaddedContainer()->add($sibling)->add($opaqueContainer)->add($opaqueLeaf)->add($tail);
 
         $this->assertFalse($container->isVerticallyExpanded());
         $this->assertSame(1, $opaqueContainer->asks);
@@ -814,7 +814,7 @@ class ContainerTest extends TestCase
         $tree->detach($container);
 
         $ownerA = (new ContainerWidget())->add($sharedTree = new ContainerWidget());
-        $tui->add($ownerB = new ContainerWidget());
+        $tui->add($ownerB = $this->createPaddedContainer());
         $ownerB->add($sharedTree);
         $this->assertFalse($ownerB->isVerticallyExpanded());
         $tui->add($ownerA);
@@ -822,7 +822,7 @@ class ContainerTest extends TestCase
         $ownerB->add(new TextWidget('tail'));
         $this->assertTrue($ownerB->isVerticallyExpanded());
 
-        $reparentTarget = new ContainerWidget();
+        $reparentTarget = $this->createPaddedContainer();
         $reparentSource = (new ContainerWidget())->add($hooked);
         $hooked->expandVertically(false);
         $hooked->callback = static function () use ($reparentTarget, $hooked): void {
@@ -912,6 +912,50 @@ class ContainerTest extends TestCase
         $this->assertTrue($copy->isVerticallyExpanded());
         $children[0]->expandVertically(false);
         $this->assertFalse($copy->isVerticallyExpanded());
+    }
+
+    public function testReentrantExpansionQueryFromCustomAll()
+    {
+        $parent = $this->createPaddedContainer(16);
+        $child = new class extends ContainerWidget {
+            public bool $ask = false;
+
+            public function all(): array
+            {
+                if ($this->ask) {
+                    $this->getParent()->isVerticallyExpanded();
+                }
+
+                return parent::all();
+            }
+        };
+        $child->add($leaf = new ContainerWidget());
+        $parent->add($child);
+
+        $this->assertFalse($parent->isVerticallyExpanded());
+        $leaf->expandVertically(true);
+        $child->ask = true;
+        $this->assertTrue($child->isVerticallyExpanded());
+        $child->ask = false;
+        $parent->invalidate();
+        $this->assertTrue($parent->isVerticallyExpanded());
+
+        $leaf->expandVertically(false);
+        $child->ask = true;
+        $this->assertFalse($child->isVerticallyExpanded());
+        $child->ask = false;
+        $parent->invalidate();
+        $this->assertFalse($parent->isVerticallyExpanded());
+    }
+
+    private function createPaddedContainer(int $count = 17): ContainerWidget
+    {
+        $container = new ContainerWidget();
+        for ($i = 0; $i < $count; ++$i) {
+            $container->add(new TextWidget('row '.$i));
+        }
+
+        return $container;
     }
 
     /**
